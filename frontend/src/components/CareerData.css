@@ -1,0 +1,267 @@
+
+.career-data {
+  margin-top: 36px;
+}
+
+.career-data-heading {
+  margin-bottom: 22px;
+}
+
+.career-data-heading h2 {
+  margin: 4px 0 8px;
+  color: #20263a;
+  font-size: 25px;
+}
+
+.career-data-heading > p:last-child {
+  color: #737b8e;
+  font-size: 14px;
+}
+
+.career-section {
+  margin-bottom: 16px;
+  padding: 22px;
+  border: 1px solid #e8eaf1;
+  border-radius: 13px;
+  background: #fff;
+}
+
+.career-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.career-section-header h2 {
+  margin: 0 0 6px;
+  color: #20263a;
+  font-size: 18px;
+}
+
+.career-section-header p {
+  margin: 0 0 8px;
+  color: #737b8e;
+  font-size: 13px;
+}
+
+.career-count {
+  color: #7775ed;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.career-section-actions,
+.career-form-actions,
+.career-record-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.career-primary-button,
+.career-secondary-button,
+.career-delete-button {
+  min-height: 36px;
+  padding: 8px 13px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.career-primary-button {
+  color: #fff;
+  background: #7775ed;
+}
+
+.career-primary-button:hover {
+  background: #6563d8;
+}
+
+.career-secondary-button {
+  color: #454c60;
+  background: #f0f1f6;
+}
+
+.career-delete-button {
+  color: #b53d4c;
+  background: #fff0f1;
+}
+
+.career-primary-button:disabled,
+.career-secondary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.career-form {
+  margin-top: 20px;
+  padding: 20px;
+  border: 1px solid #e8eaf1;
+  border-radius: 10px;
+  background: #fafaff;
+}
+
+.career-form > h3 {
+  margin: 0 0 18px;
+  color: #252b40;
+  font-size: 16px;
+}
+
+.career-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.career-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.career-field.full-width {
+  grid-column: 1 / -1;
+}
+
+.career-field > label {
+  color: #41485b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.career-field > label span {
+  color: #d64c5c;
+}
+
+.career-field input,
+.career-field textarea,
+.career-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #dfe2eb;
+  border-radius: 7px;
+  outline: none;
+  color: #252b40;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+}
+
+.career-field input:focus,
+.career-field textarea:focus,
+.career-field select:focus {
+  border-color: #7775ed;
+  box-shadow: 0 0 0 3px rgb(119 117 237 / 12%);
+}
+
+.career-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  color: #41485b;
+  font-size: 13px;
+}
+
+.career-checkbox input {
+  width: 16px;
+  height: 16px;
+  accent-color: #7775ed;
+}
+
+.career-form-actions {
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.career-error {
+  margin-top: 14px;
+  padding: 11px 13px;
+  border-radius: 7px;
+  color: #a52d3c;
+  background: #fff0f1;
+  font-size: 13px;
+}
+
+.career-record-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.career-record {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px;
+  border: 1px solid #eceef4;
+  border-radius: 9px;
+  background: #fcfcfe;
+}
+
+.career-record-content {
+  min-width: 0;
+}
+
+.career-record-content h3 {
+  margin: 0 0 10px;
+  color: #252b40;
+  font-size: 15px;
+}
+
+.career-record-details {
+  display: grid;
+  gap: 5px;
+}
+
+.career-record-details p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: #737b8e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.career-record-details strong {
+  color: #454c60;
+}
+
+.career-record-actions {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.career-muted {
+  color: #737b8e;
+  font-size: 13px;
+}
+
+@media (max-width: 700px) {
+  .career-section {
+    padding: 16px;
+  }
+
+  .career-section-header,
+  .career-record {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .career-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .career-field.full-width {
+    grid-column: auto;
+  }
+
+  .career-record-actions {
+    align-self: flex-start;
+  }
+}
