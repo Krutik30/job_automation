@@ -1,0 +1,40 @@
+{
+  "apiVersion": "2",
+  "friendlyNotice": "Test fixture, not real data.",
+  "jobCount": 3,
+  "jobs": [
+    {
+      "id": "fixture-jobicy-1",
+      "url": "https://jobicy.com/jobs/fixture-jobicy-1",
+      "jobSlug": "fixture-jobicy-1",
+      "jobTitle": "Senior Rust &amp; Go Engineer",
+      "companyName": "Fixture Co Beta",
+      "jobIndustry": ["Software Engineering"],
+      "jobType": ["full-time"],
+      "jobGeo": "Anywhere",
+      "jobLevel": "Senior",
+      "jobExcerpt": "Work on distributed systems.",
+      "jobDescription": "<p>Work on distributed systems in Rust and Go.</p><p>Kubernetes is a plus.</p>",
+      "pubDate": "2026-12-02 08:00:00",
+      "annualSalaryMin": 120000,
+      "annualSalaryMax": "150000",
+      "salaryCurrency": "USD"
+    },
+    {
+      "id": "fixture-jobicy-2",
+      "url": "https://jobicy.com/jobs/fixture-jobicy-2",
+      "jobTitle": "Data Engineer",
+      "companyName": "Fixture Co Beta",
+      "jobIndustry": "Data Science",
+      "jobType": "contract",
+      "jobGeo": "Europe",
+      "jobExcerpt": "Pipelines.",
+      "pubDate": "2026-12-03 10:00:00"
+    },
+    {
+      "url": "https://jobicy.com/jobs/no-id",
+      "jobTitle": "Missing id",
+      "companyName": "Fixture Co Beta"
+    }
+  ]
+}

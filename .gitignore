@@ -1,5 +1,3 @@
-
-@'
 # Environment secrets
 .env
 .env.*
@@ -31,6 +29,3 @@ desktop.ini
 # Local database and application data
 storage/*
 !storage/.gitkeep
-
-# SQLx local metadata (we will configure this later)
-'@ | Set-Content -Path ".gitignore" -Encoding utf8

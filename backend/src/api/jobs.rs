@@ -1,24 +1,26 @@
-//! HTTP API for job collection, review, and analysis.
+//! HTTP API for job collection, review, analysis and the job workspace.
 
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use chrono::Utc;
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
-use std::{collections::hash_map::DefaultHasher, hash::{Hash, Hasher}};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::{
+    api::sources::source_error,
     errors::app_error::AppError,
     jobs::{
-        self, Job, JobInput,
-        analysis::{self, FitAnalysis, JdAnalysis},
-        ai,
-        fit,
+        self, Job, JobInput, catalog,
+        analysis::{FitAnalysis, JdAnalysis},
+        freshness,
+        intelligence::{self, AnalysisStatusView},
+        search::{self, Upsert},
         sources,
     },
     state::AppState,
@@ -26,12 +28,21 @@ use crate::{
 
 fn db_error(error: sqlx::Error) -> AppError { AppError::internal(error) }
 
+const JOB_COLUMNS: &str = "id, company, title, location, work_arrangement, employment_type,
+    salary_text, salary_min, salary_max, salary_currency, source, source_job_id, job_url,
+    description, status, decision_notes, notes, posted_at, reviewed_at, created_at, updated_at";
+
 #[derive(Debug, Deserialize)]
 pub struct ListJobsQuery {
     pub status: Option<String>,
     pub search: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Only jobs found by this search profile.
+    pub search_profile_id: Option<Uuid>,
+    /// Inbox view: new | recent | reposted | possibly_expired | expired |
+    /// high_fit | needs_analysis | analysis_failed | shortlisted | rejected.
+    pub view: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -42,7 +53,7 @@ pub struct JobEvent {
     pub from_status: Option<String>,
     pub to_status: Option<String>,
     pub note: Option<String>,
-    pub created_at: chrono::DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,15 +80,27 @@ pub struct ImportBoardRequest {
 #[derive(Debug, Serialize)]
 pub struct ImportBoardResponse {
     pub source: String,
+    pub board: String,
     pub fetched: usize,
     pub imported: usize,
+    /// Postings linked to an existing job from another source / URL.
     pub duplicates: usize,
+    /// Postings already saved from this board (refreshed).
+    pub updated: usize,
+    pub unchanged: usize,
+    /// Source records that failed validation (missing id/title, malformed).
+    pub rejected: usize,
+    /// Source records intentionally ignored (unlisted, repeated ids).
+    pub skipped: usize,
+    /// Saved jobs of this board that were not in this (successful) fetch.
+    pub missing_from_board: u64,
     pub jobs: Vec<Job>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct AnalysisResponse {
     pub job_id: Uuid,
+    /// ai (Ollama-assisted extraction) | rules
     pub method: String,
     pub model: Option<String>,
     pub jd_analysis: JdAnalysis,
@@ -86,14 +109,10 @@ pub struct AnalysisResponse {
     pub fit_label: String,
     pub description_hash: String,
     pub warnings: Vec<String>,
-    pub created_at: chrono::DateTime<Utc>,
-    pub updated_at: chrono::DateTime<Utc>,
-}
-
-fn description_hash(description: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    description.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    /// Legacy (pre-Milestone 2) Ollama match result; `null` for new analyses.
+    pub match_details: Option<Value>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 async fn record_event(
@@ -119,6 +138,8 @@ async fn record_event(
     Ok(())
 }
 
+/// Save a manually entered job. Manual jobs are never merged with or
+/// overwritten by discovered postings.
 async fn insert_clean_job(state: &AppState, input: JobInput) -> Result<Option<Job>, AppError> {
     let clean = input.clean().map_err(AppError::bad_request)?;
 
@@ -143,18 +164,15 @@ async fn insert_clean_job(state: &AppState, input: JobInput) -> Result<Option<Jo
     };
     if duplicate_exists { return Ok(None); }
 
-    let inserted = sqlx::query_as::<_, Job>(
+    let inserted = sqlx::query_as::<_, Job>(&format!(
         "INSERT INTO jobs (
             company, title, location, work_arrangement, employment_type, salary_text,
             salary_min, salary_max, salary_currency, source, source_job_id, job_url,
             url_normalized, fingerprint, description, notes, posted_at
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
          ON CONFLICT DO NOTHING
-         RETURNING id, company, title, location, work_arrangement, employment_type,
-                   salary_text, salary_min, salary_max, salary_currency, source,
-                   source_job_id, job_url, description, status, decision_notes, notes,
-                   posted_at, reviewed_at, created_at, updated_at",
-    )
+         RETURNING {JOB_COLUMNS}"
+    ))
     .bind(&clean.company)
     .bind(&clean.title)
     .bind(&clean.location)
@@ -182,38 +200,73 @@ async fn insert_clean_job(state: &AppState, input: JobInput) -> Result<Option<Jo
     Ok(inserted)
 }
 
+/// `GET /api/v1/jobs` — inbox list. Filters compose: `status`, `search`,
+/// `search_profile_id` and `view`.
 pub async fn list_jobs(
     State(state): State<AppState>,
     Query(params): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<jobs::JobListItem>>, AppError> {
-    if let Some(status) = params.status.as_deref() {
-        if !jobs::JOB_STATUSES.contains(&status) {
-            return Err(AppError::bad_request("Invalid job status"));
-        }
+    if let Some(status) = params.status.as_deref()
+        && !jobs::JOB_STATUSES.contains(&status)
+    {
+        return Err(AppError::bad_request("Invalid job status"));
     }
-    let limit = params.limit.unwrap_or(50).clamp(1, 100);
+    let view_sql = match params.view.as_deref().map(str::trim).filter(|v| !v.is_empty() && *v != "all") {
+        None => "TRUE",
+        Some(view) => freshness::view_condition(view).ok_or_else(|| {
+            AppError::bad_request(format!("Invalid view. Use one of: all, {}", freshness::VIEWS.join(", ")))
+        })?,
+    };
+    let limit = params.limit.unwrap_or(50).clamp(1, 500);
     let offset = params.offset.unwrap_or(0).max(0);
     let search = params.search.as_deref().unwrap_or("").trim();
-    let rows = sqlx::query_as::<_, jobs::JobListItem>(
-        "SELECT j.id, j.company, j.title, j.location, j.work_arrangement,
+    let sql = format!(
+        "SELECT x.* FROM (
+            SELECT j.id, j.company, j.title, j.location, j.work_arrangement,
                 j.employment_type, j.salary_text, j.source, j.job_url, j.status,
                 j.posted_at, j.created_at, j.updated_at,
                 LEFT(j.description, 320) AS description_preview,
                 a.fit_score, a.fit_label, a.method AS analysis_method,
-                a.updated_at AS analyzed_at
-         FROM jobs j LEFT JOIN job_analyses a ON a.job_id = j.id
-         WHERE ($1::text IS NULL OR j.status = $1)
-           AND ($2 = '' OR j.company ILIKE '%' || $2 || '%'
-                OR j.title ILIKE '%' || $2 || '%' OR COALESCE(j.location,'') ILIKE '%' || $2 || '%')
-         ORDER BY j.created_at DESC LIMIT $3 OFFSET $4",
-    )
-    .bind(params.status)
-    .bind(search)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&state.db)
-    .await
-    .map_err(db_error)?;
+                a.updated_at AS analyzed_at,
+                j.apply_url, j.analysis_status, j.analysis_error,
+                a.model AS analysis_model,
+                COALESCE(a.match_details -> 'matching_skills',
+                    (SELECT jsonb_agg(s ->> 'skill')
+                     FROM jsonb_array_elements(COALESCE(a.fit_analysis -> 'skills', '[]'::jsonb)) s
+                     WHERE s ->> 'status' = 'demonstrated')) AS matching_skills,
+                COALESCE(a.match_details -> 'missing_required_skills',
+                    (SELECT jsonb_agg(s ->> 'skill')
+                     FROM jsonb_array_elements(COALESCE(a.fit_analysis -> 'skills', '[]'::jsonb)) s
+                     WHERE s ->> 'importance' = 'required'
+                       AND s ->> 'status' IN ('not_evidenced', 'learning'))) AS missing_skills,
+                COALESCE(a.match_details ->> 'explanation', a.fit_analysis ->> 'summary') AS match_explanation,
+                j.analysis_requested_at, j.analysis_started_at, j.analysis_finished_at,
+                {state} AS freshness, {reason} AS freshness_reason,
+                j.first_seen_at, j.last_seen_at, j.last_verified_at, j.reposted_at, j.lifecycle_override,
+                (SELECT COUNT(*) FROM job_source_links l WHERE l.job_id = j.id) AS source_count,
+                a.fit_analysis ->> 'confidence' AS fit_confidence
+            FROM jobs j LEFT JOIN job_analyses a ON a.job_id = j.id
+            WHERE ($1::text IS NULL OR j.status = $1)
+              AND ($2 = '' OR j.company ILIKE '%' || $2 || '%'
+                   OR j.title ILIKE '%' || $2 || '%' OR COALESCE(j.location,'') ILIKE '%' || $2 || '%')
+              AND ($5::uuid IS NULL OR EXISTS (
+                   SELECT 1 FROM job_search_profile_matches m
+                   WHERE m.job_id = j.id AND m.profile_id = $5))
+         ) x
+         WHERE {view_sql}
+         ORDER BY x.created_at DESC LIMIT $3 OFFSET $4",
+        state = freshness::STATE_SQL,
+        reason = freshness::REASON_SQL,
+    );
+    let rows = sqlx::query_as::<_, jobs::JobListItem>(&sql)
+        .bind(params.status)
+        .bind(search)
+        .bind(limit)
+        .bind(offset)
+        .bind(params.search_profile_id)
+        .fetch_all(&state.db)
+        .await
+        .map_err(db_error)?;
     Ok(Json(rows))
 }
 
@@ -226,19 +279,19 @@ pub async fn create_job(
     Ok((StatusCode::CREATED, Json(job)))
 }
 
+async fn fetch_job(state: &AppState, id: Uuid) -> Result<Job, AppError> {
+    sqlx::query_as::<_, Job>(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| AppError::not_found("Job not found"))
+}
+
 pub async fn get_job(
     State(state): State<AppState>, Path(id): Path<Uuid>,
 ) -> Result<Json<Job>, AppError> {
-    let job = sqlx::query_as::<_, Job>(
-        "SELECT id, company, title, location, work_arrangement, employment_type,
-                salary_text, salary_min, salary_max, salary_currency, source,
-                source_job_id, job_url, description, status, decision_notes, notes,
-                posted_at, reviewed_at, created_at, updated_at
-         FROM jobs WHERE id = $1",
-    )
-    .bind(id).fetch_optional(&state.db).await.map_err(db_error)?
-    .ok_or_else(|| AppError::not_found("Job not found"))?;
-    Ok(Json(job))
+    Ok(Json(fetch_job(&state, id).await?))
 }
 
 pub async fn update_job(
@@ -248,15 +301,9 @@ pub async fn update_job(
         if !jobs::JOB_STATUSES.contains(&status) { return Err(AppError::bad_request("Invalid job status")); }
     }
     let clean = input.job.clean().map_err(AppError::bad_request)?;
-    let previous = sqlx::query_as::<_, Job>(
-        "SELECT id, company, title, location, work_arrangement, employment_type,
-                salary_text, salary_min, salary_max, salary_currency, source,
-                source_job_id, job_url, description, status, decision_notes, notes,
-                posted_at, reviewed_at, created_at, updated_at FROM jobs WHERE id = $1",
-    ).bind(id).fetch_optional(&state.db).await.map_err(db_error)?
-      .ok_or_else(|| AppError::not_found("Job not found"))?;
+    let previous = fetch_job(&state, id).await?;
     let status = input.status.unwrap_or_else(|| previous.status.clone());
-    let job = sqlx::query_as::<_, Job>(
+    let job = sqlx::query_as::<_, Job>(&format!(
         "UPDATE jobs SET company=$2, title=$3, location=$4, work_arrangement=$5,
             employment_type=$6, salary_text=$7, salary_min=$8, salary_max=$9,
             salary_currency=$10, source=$11, source_job_id=$12, job_url=$13,
@@ -265,11 +312,8 @@ pub async fn update_job(
             reviewed_at=CASE WHEN $19 IN ('reviewed','shortlisted','rejected') THEN NOW() ELSE reviewed_at END,
             updated_at=NOW()
          WHERE id=$1
-         RETURNING id, company, title, location, work_arrangement, employment_type,
-            salary_text, salary_min, salary_max, salary_currency, source, source_job_id,
-            job_url, description, status, decision_notes, notes, posted_at, reviewed_at,
-            created_at, updated_at",
-    )
+         RETURNING {JOB_COLUMNS}"
+    ))
     .bind(id).bind(&clean.company).bind(&clean.title).bind(&clean.location)
     .bind(&clean.work_arrangement).bind(&clean.employment_type).bind(&clean.salary_text)
     .bind(clean.salary_min).bind(clean.salary_max).bind(&clean.salary_currency)
@@ -281,6 +325,67 @@ pub async fn update_job(
         record_event(&state, id, "status_changed", Some(&previous.status), Some(&job.status), job.decision_notes.as_deref()).await?;
     } else {
         record_event(&state, id, "updated", Some(&previous.status), Some(&job.status), Some("Job details updated")).await?;
+    }
+    Ok(Json(job))
+}
+
+/// `PATCH /api/v1/jobs/{id}` body. Every field is optional; omitted fields
+/// keep their value. An empty `notes` / `decision_notes` string clears it.
+#[derive(Debug, Default, Deserialize)]
+pub struct PatchJobRequest {
+    pub status: Option<String>,
+    pub decision_notes: Option<String>,
+    pub notes: Option<String>,
+}
+
+const MAX_NOTES_CHARS: usize = 10_000;
+
+/// Validate a patch: known status, bounded notes, at least one field.
+pub fn validate_patch(request: &PatchJobRequest) -> Result<(), String> {
+    if request.status.is_none() && request.decision_notes.is_none() && request.notes.is_none() {
+        return Err("Nothing to update: send status, notes or decision_notes".into());
+    }
+    if let Some(status) = request.status.as_deref()
+        && !jobs::JOB_STATUSES.contains(&status)
+    {
+        return Err(format!("Invalid job status. Use one of: {}", jobs::JOB_STATUSES.join(", ")));
+    }
+    for (name, value) in [("notes", &request.notes), ("decision_notes", &request.decision_notes)] {
+        if value.as_deref().is_some_and(|v| v.chars().count() > MAX_NOTES_CHARS) {
+            return Err(format!("{name} must not exceed {MAX_NOTES_CHARS} characters"));
+        }
+    }
+    Ok(())
+}
+
+/// `PATCH /api/v1/jobs/{id}` — quick triage (status, notes) without sending
+/// the whole job. `PUT` stays the full-replacement edit.
+pub async fn patch_job(
+    State(state): State<AppState>, Path(id): Path<Uuid>, Json(request): Json<PatchJobRequest>,
+) -> Result<Json<Job>, AppError> {
+    validate_patch(&request).map_err(AppError::bad_request)?;
+    let previous = fetch_job(&state, id).await?;
+    let job = sqlx::query_as::<_, Job>(&format!(
+        "UPDATE jobs SET
+            status = COALESCE($2, status),
+            decision_notes = CASE WHEN $3::text IS NULL THEN decision_notes ELSE NULLIF(BTRIM($3), '') END,
+            notes = CASE WHEN $4::text IS NULL THEN notes ELSE NULLIF(BTRIM($4), '') END,
+            reviewed_at = CASE WHEN $2 IN ('reviewed','shortlisted','rejected') THEN NOW() ELSE reviewed_at END,
+            updated_at = NOW()
+         WHERE id = $1
+         RETURNING {JOB_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(&request.status)
+    .bind(&request.decision_notes)
+    .bind(&request.notes)
+    .fetch_one(&state.db)
+    .await
+    .map_err(db_error)?;
+    if previous.status != job.status {
+        record_event(&state, id, "status_changed", Some(&previous.status), Some(&job.status), job.decision_notes.as_deref()).await?;
+    } else if request.notes.is_some() || request.decision_notes.is_some() {
+        record_event(&state, id, "notes_updated", Some(&job.status), Some(&job.status), Some("Notes updated")).await?;
     }
     Ok(Json(job))
 }
@@ -300,78 +405,138 @@ pub async fn extract_job(
     Ok(Json(result))
 }
 
+/// `POST /api/v1/jobs/import` — import a company board (Greenhouse, Lever,
+/// Ashby). The fetch is a full listing of the board, so saved postings of
+/// that board that are absent get a missed check (freshness).
 pub async fn import_board(
     State(state): State<AppState>, Json(request): Json<ImportBoardRequest>,
 ) -> Result<Json<ImportBoardResponse>, AppError> {
-    let mut inputs = sources::fetch_board(&request.source, &request.board).await.map_err(AppError::bad_request)?;
-    let fetched = inputs.len();
-    inputs = sources::filter_jobs(inputs, &request.keywords, &request.location);
-    let mut imported_jobs = Vec::new();
-    let mut duplicates = 0usize;
-    for input in inputs {
-        match insert_clean_job(&state, input).await? {
-            Some(job) => imported_jobs.push(job),
-            None => duplicates += 1,
+    let source = Some(request.source.as_str()).filter(|s| !s.trim().is_empty());
+    let (adapter, board) = sources::resolve_board(source, &request.board).map_err(source_error)?;
+    crate::api::sources::ensure_enabled(&state, adapter.id()).await?;
+    let fetch = match adapter.fetch_board(&sources::SourceContext::default(), &board).await {
+        Ok(fetch) => {
+            catalog::record_sync(&state.db, adapter.id(), Ok(fetch.raw_count)).await;
+            fetch
+        }
+        Err(error) => {
+            catalog::record_sync(&state.db, adapter.id(), Err(&error.message)).await;
+            return Err(source_error(error));
+        }
+    };
+    let source_id = adapter.id().to_string();
+
+    // Every posting id the board listed (accepted or intentionally skipped).
+    let mut present: Vec<String> = fetch.postings.iter().filter_map(|p| p.job.source_job_id.clone()).collect();
+    for skipped in &fetch.skipped {
+        if let Some(id) = &skipped.external_id {
+            present.push(id.clone());
+            present.push(format!("{board}:{id}"));
         }
     }
-    Ok(Json(ImportBoardResponse { source: request.source, fetched, imported: imported_jobs.len(), duplicates, jobs: imported_jobs }))
+
+    let wanted: HashSet<Option<String>> = sources::filter_jobs(
+        fetch.postings.iter().map(|p| p.job.clone()).collect(),
+        &request.keywords,
+        &request.location,
+    )
+    .into_iter()
+    .map(|job| job.source_job_id)
+    .collect();
+
+    let mut imported_ids: Vec<Uuid> = Vec::new();
+    let (mut duplicates, mut updated, mut unchanged, mut rejected) = (0usize, 0usize, 0usize, fetch.rejected.len());
+    let mut not_selected: Vec<String> = Vec::new();
+    for posting in &fetch.postings {
+        if !wanted.contains(&posting.job.source_job_id) {
+            if let Some(id) = &posting.job.source_job_id {
+                not_selected.push(id.clone());
+            }
+            continue;
+        }
+        let Ok(clean) = posting.job.clone().clean() else {
+            rejected += 1;
+            continue;
+        };
+        match search::upsert_posting(&state.db, posting, &clean, false).await.map_err(db_error)? {
+            Upsert::Inserted(id) => imported_ids.push(id),
+            Upsert::Updated(_) => updated += 1,
+            Upsert::Unchanged(_) => unchanged += 1,
+            Upsert::Duplicate(_) => duplicates += 1,
+        }
+    }
+    search::touch_seen(&state.db, &source_id, &not_selected).await.map_err(db_error)?;
+    let missing_from_board = search::record_board_check(&state.db, &source_id, &board, &present)
+        .await
+        .map_err(db_error)?;
+
+    let jobs = sqlx::query_as::<_, Job>(&format!(
+        "SELECT {JOB_COLUMNS} FROM jobs WHERE id = ANY($1) ORDER BY created_at DESC"
+    ))
+    .bind(&imported_ids)
+    .fetch_all(&state.db)
+    .await
+    .map_err(db_error)?;
+
+    Ok(Json(ImportBoardResponse {
+        source: source_id,
+        board,
+        fetched: fetch.raw_count,
+        imported: jobs.len(),
+        duplicates,
+        updated,
+        unchanged,
+        rejected,
+        skipped: fetch.skipped.len(),
+        missing_from_board,
+        jobs,
+    }))
 }
 
+// ---------------------------------------------------------------------------
+// Analysis
+// ---------------------------------------------------------------------------
+
+async fn status_or_404(state: &AppState, id: Uuid) -> Result<AnalysisStatusView, AppError> {
+    intelligence::status_view(&state.db, id)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| AppError::not_found("Job not found"))
+}
+
+/// `POST /api/v1/jobs/{id}/analyze` — queue an analysis and return `202`
+/// immediately with its status. Never waits for the model. Calling it while
+/// the job is queued or being analyzed does not start a second analysis.
 pub async fn analyze_job(
     State(state): State<AppState>, Path(id): Path<Uuid>,
-) -> Result<Json<AnalysisResponse>, AppError> {
-    let job = sqlx::query_as::<_, Job>(
-        "SELECT id, company, title, location, work_arrangement, employment_type,
-                salary_text, salary_min, salary_max, salary_currency, source,
-                source_job_id, job_url, description, status, decision_notes, notes,
-                posted_at, reviewed_at, created_at, updated_at FROM jobs WHERE id=$1",
-    ).bind(id).fetch_optional(&state.db).await.map_err(db_error)?
-      .ok_or_else(|| AppError::not_found("Job not found"))?;
+) -> Result<(StatusCode, Json<AnalysisStatusView>), AppError> {
+    let previous = intelligence::request_analysis(&state.db, id)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| AppError::not_found("Job not found"))?;
+    if previous != "running" {
+        search::spawn_analysis(state.db.clone(), None).await;
+    }
+    Ok((StatusCode::ACCEPTED, Json(status_or_404(&state, id).await?)))
+}
 
-    let candidate = fit::load_candidate(&state.db).await.map_err(db_error)?;
-    let extra_skills = candidate.skill_names();
-    let baseline_jd = analysis::analyze_jd(&job, &extra_skills);
-    let baseline_fit = fit::analyze_fit(&job, &baseline_jd, &candidate);
+/// `GET /api/v1/jobs/{id}/analysis/status` — lifecycle state for polling.
+pub async fn analysis_status(
+    State(state): State<AppState>, Path(id): Path<Uuid>,
+) -> Result<Json<AnalysisStatusView>, AppError> {
+    Ok(Json(status_or_404(&state, id).await?))
+}
 
-    let (method, model, jd, fit_result, warnings) = if let Some(config) = ai::config() {
-        match ai::analyze(&config, &job, &candidate, &baseline_jd, &baseline_fit).await {
-            Ok(result) => ("ai".to_string(), Some(result.model), result.jd, result.fit, result.warnings),
-            Err(error) => ("rules".to_string(), None, baseline_jd, baseline_fit, vec![format!("AI analysis unavailable; rules analysis used instead: {error}")]),
-        }
-    } else {
-        ("rules".to_string(), None, baseline_jd, baseline_fit, Vec::new())
-    };
+#[derive(Debug, Serialize)]
+pub struct RetryFailedResponse { pub queued: u64 }
 
-    let jd_json = serde_json::to_value(&jd).map_err(AppError::internal)?;
-    let fit_json = serde_json::to_value(&fit_result).map_err(AppError::internal)?;
-    let score = fit_result.score.map(i16::from);
-    let fit_label = if fit_result.label.is_empty() { "insufficient_profile".to_string() } else { fit_result.label.clone() };
-    let hash = description_hash(&job.description);
-    let row = sqlx::query_as::<_, AnalysisDbRow>(
-        "INSERT INTO job_analyses (job_id, method, model, jd_analysis, fit_analysis,
-            fit_score, fit_label, description_hash, warnings)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-         ON CONFLICT (job_id) DO UPDATE SET method=EXCLUDED.method, model=EXCLUDED.model,
-            jd_analysis=EXCLUDED.jd_analysis, fit_analysis=EXCLUDED.fit_analysis,
-            fit_score=EXCLUDED.fit_score, fit_label=EXCLUDED.fit_label,
-            description_hash=EXCLUDED.description_hash, warnings=EXCLUDED.warnings,
-            updated_at=NOW()
-         RETURNING job_id, method, model, jd_analysis, fit_analysis, fit_score,
-            fit_label, description_hash, warnings, created_at, updated_at",
-    )
-    .bind(id).bind(&method).bind(&model).bind(jd_json).bind(fit_json)
-    .bind(score).bind(&fit_label).bind(&hash).bind(&warnings)
-    .fetch_one(&state.db).await.map_err(db_error)?;
-    record_event(&state, id, "analyzed", Some(&job.status), Some(&job.status), Some(&format!("Job analyzed using {}", row.method))).await?;
-
-    Ok(Json(AnalysisResponse {
-        job_id: id, method: row.method, model: row.model,
-        jd_analysis: serde_json::from_value(row.jd_analysis).map_err(AppError::internal)?,
-        fit_analysis: serde_json::from_value(row.fit_analysis).map_err(AppError::internal)?,
-        fit_score: row.fit_score, fit_label: row.fit_label,
-        description_hash: row.description_hash, warnings: row.warnings,
-        created_at: row.created_at, updated_at: row.updated_at,
-    }))
+/// `POST /api/v1/jobs/analysis/retry-failed` — queue every failed analysis.
+pub async fn retry_failed(State(state): State<AppState>) -> Result<(StatusCode, Json<RetryFailedResponse>), AppError> {
+    let queued = intelligence::retry_failed(&state.db).await.map_err(db_error)?;
+    if queued > 0 {
+        search::spawn_analysis(state.db.clone(), None).await;
+    }
+    Ok((StatusCode::ACCEPTED, Json(RetryFailedResponse { queued })))
 }
 
 #[derive(Debug, FromRow)]
@@ -385,27 +550,44 @@ struct AnalysisDbRow {
     fit_label: String,
     description_hash: String,
     warnings: Vec<String>,
-    created_at: chrono::DateTime<Utc>,
-    updated_at: chrono::DateTime<Utc>,
+    match_details: Option<Value>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
 }
 
-pub async fn get_analysis(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
-) -> Result<Json<AnalysisResponse>, AppError> {
+async fn load_analysis(state: &AppState, id: Uuid) -> Result<Option<AnalysisResponse>, AppError> {
     let row = sqlx::query_as::<_, AnalysisDbRow>(
         "SELECT job_id, method, model, jd_analysis, fit_analysis, fit_score, fit_label,
-                description_hash, warnings, created_at, updated_at
+                description_hash, warnings, match_details, created_at, updated_at
          FROM job_analyses WHERE job_id=$1",
-    ).bind(id).fetch_optional(&state.db).await.map_err(db_error)?
-      .ok_or_else(|| AppError::not_found("This job has not been analyzed yet"))?;
-    Ok(Json(AnalysisResponse {
+    ).bind(id).fetch_optional(&state.db).await.map_err(db_error)?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(Some(AnalysisResponse {
         job_id: row.job_id, method: row.method, model: row.model,
         jd_analysis: serde_json::from_value(row.jd_analysis).map_err(AppError::internal)?,
         fit_analysis: serde_json::from_value(row.fit_analysis).map_err(AppError::internal)?,
         fit_score: row.fit_score, fit_label: row.fit_label,
         description_hash: row.description_hash, warnings: row.warnings,
+        match_details: row.match_details,
         created_at: row.created_at, updated_at: row.updated_at,
     }))
+}
+
+/// `GET /api/v1/jobs/{id}/analysis` — the stored analysis (`404` when none).
+pub async fn get_analysis(
+    State(state): State<AppState>, Path(id): Path<Uuid>,
+) -> Result<Json<AnalysisResponse>, AppError> {
+    load_analysis(&state, id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| AppError::not_found("This job has not been analyzed yet"))
+}
+
+async fn load_events(state: &AppState, id: Uuid) -> Result<Vec<JobEvent>, AppError> {
+    sqlx::query_as::<_, JobEvent>(
+        "SELECT id, job_id, event_type, from_status, to_status, note, created_at
+         FROM job_events WHERE job_id=$1 ORDER BY created_at DESC",
+    ).bind(id).fetch_all(&state.db).await.map_err(db_error)
 }
 
 pub async fn list_events(
@@ -414,9 +596,211 @@ pub async fn list_events(
     let exists = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$1)")
         .bind(id).fetch_one(&state.db).await.map_err(db_error)?;
     if !exists { return Err(AppError::not_found("Job not found")); }
-    let events = sqlx::query_as::<_, JobEvent>(
-        "SELECT id, job_id, event_type, from_status, to_status, note, created_at
-         FROM job_events WHERE job_id=$1 ORDER BY created_at DESC",
-    ).bind(id).fetch_all(&state.db).await.map_err(db_error)?;
-    Ok(Json(events))
+    Ok(Json(load_events(&state, id).await?))
+}
+
+// ---------------------------------------------------------------------------
+// Freshness / lifecycle
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct FreshnessView {
+    /// new | active | possibly_expired | expired | reposted | closed
+    pub state: String,
+    pub reason: String,
+    pub first_seen_at: DateTime<Utc>,
+    /// Last time any linked source returned the posting.
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Last time the job's own source confirmed the posting.
+    pub last_verified_at: Option<DateTime<Utc>>,
+    /// Posting date reported by the source (never inferred).
+    pub posted_at: Option<NaiveDate>,
+    pub missed_checks: i32,
+    pub source_closed_at: Option<DateTime<Utc>>,
+    pub reposted_at: Option<DateTime<Utc>>,
+    pub repost_count: i32,
+    pub repost_of: Option<Uuid>,
+    pub lifecycle_override: Option<String>,
+    pub lifecycle_note: Option<String>,
+    /// Source details shown with freshness.
+    pub apply_url: Option<String>,
+    pub source_metadata: Value,
+}
+
+async fn load_freshness(state: &AppState, id: Uuid) -> Result<FreshnessView, AppError> {
+    sqlx::query_as::<_, FreshnessView>(&format!(
+        "SELECT {state_sql} AS state, {reason_sql} AS reason, j.first_seen_at, j.last_seen_at,
+                j.last_verified_at, j.posted_at, j.missed_checks, j.source_closed_at, j.reposted_at,
+                j.repost_count, j.repost_of, j.lifecycle_override, j.lifecycle_note, j.apply_url,
+                j.source_metadata
+         FROM jobs j WHERE j.id = $1",
+        state_sql = freshness::STATE_SQL,
+        reason_sql = freshness::REASON_SQL,
+    ))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(db_error)?
+    .ok_or_else(|| AppError::not_found("Job not found"))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LifecycleRequest {
+    /// active | expired | closed, or `null` to return to automatic freshness.
+    pub state: Option<String>,
+    pub note: Option<String>,
+}
+
+/// `PUT /api/v1/jobs/{id}/lifecycle` — manual freshness correction.
+pub async fn update_lifecycle(
+    State(state): State<AppState>, Path(id): Path<Uuid>, Json(request): Json<LifecycleRequest>,
+) -> Result<Json<FreshnessView>, AppError> {
+    let value = request.state.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    if let Some(v) = &value {
+        if !freshness::LIFECYCLE_OVERRIDES.contains(&v.as_str()) {
+            return Err(AppError::bad_request(format!(
+                "Invalid state. Use one of {} or null for automatic.",
+                freshness::LIFECYCLE_OVERRIDES.join(", ")
+            )));
+        }
+    }
+    let note = jobs::clean_opt(request.note).map(|n| n.chars().take(500).collect::<String>());
+    let result = sqlx::query("UPDATE jobs SET lifecycle_override = $2, lifecycle_note = $3, updated_at = NOW() WHERE id = $1")
+        .bind(id)
+        .bind(&value)
+        .bind(if value.is_some() { note.clone() } else { None })
+        .execute(&state.db)
+        .await
+        .map_err(db_error)?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::not_found("Job not found"));
+    }
+    let event_note = match &value {
+        Some(v) => format!("Freshness set manually to {v}{}", note.map(|n| format!(": {n}")).unwrap_or_default()),
+        None => "Manual freshness correction removed; automatic freshness restored".to_string(),
+    };
+    record_event(&state, id, "lifecycle_corrected", None, None, Some(&event_note)).await?;
+    Ok(Json(load_freshness(&state, id).await?))
+}
+
+// ---------------------------------------------------------------------------
+// Job Opportunity Workspace
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct SourceLinkView {
+    pub id: Uuid,
+    pub source: String,
+    pub source_job_id: Option<String>,
+    pub job_url: Option<String>,
+    pub apply_url: Option<String>,
+    pub posted_at: Option<NaiveDate>,
+    /// origin | same_url | same_content
+    pub match_reason: String,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct ProfileMatchView {
+    pub profile_id: Uuid,
+    pub profile_name: String,
+    pub matched_terms: Value,
+    pub first_matched_at: DateTime<Utc>,
+    pub last_matched_at: DateTime<Utc>,
+    pub first_run_id: Option<Uuid>,
+    pub last_run_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+pub struct RelatedJob {
+    pub id: Uuid,
+    pub title: String,
+    pub company: String,
+    pub source: String,
+    pub location: Option<String>,
+    pub status: String,
+    pub first_seen_at: DateTime<Utc>,
+    /// possible_duplicate | repost_of | reposted_as
+    pub relation: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkspaceResponse {
+    pub job: Job,
+    pub freshness: FreshnessView,
+    pub analysis_status: AnalysisStatusView,
+    pub analysis: Option<AnalysisResponse>,
+    /// Every source posting linked to this canonical job.
+    pub sources: Vec<SourceLinkView>,
+    /// Search profiles that found this job.
+    pub profile_matches: Vec<ProfileMatchView>,
+    /// Reposts and uncertain same-title matches kept as separate jobs.
+    pub related_jobs: Vec<RelatedJob>,
+    pub events: Vec<JobEvent>,
+}
+
+/// `GET /api/v1/jobs/{id}/workspace` — everything about one canonical job
+/// in one response (no data is copied; all from existing tables).
+pub async fn get_workspace(
+    State(state): State<AppState>, Path(id): Path<Uuid>,
+) -> Result<Json<WorkspaceResponse>, AppError> {
+    let job = fetch_job(&state, id).await?;
+    let freshness = load_freshness(&state, id).await?;
+    let analysis_status = status_or_404(&state, id).await?;
+    let analysis = load_analysis(&state, id).await?;
+    let sources = sqlx::query_as::<_, SourceLinkView>(
+        "SELECT id, source, source_job_id, job_url, apply_url, posted_at, match_reason, first_seen_at, last_seen_at
+         FROM job_source_links WHERE job_id = $1 ORDER BY first_seen_at",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(db_error)?;
+    let profile_matches = sqlx::query_as::<_, ProfileMatchView>(
+        "SELECT m.profile_id, p.name AS profile_name, m.matched_terms, m.first_matched_at,
+                m.last_matched_at, m.first_run_id, m.last_run_id
+         FROM job_search_profile_matches m JOIN job_search_profiles p ON p.id = m.profile_id
+         WHERE m.job_id = $1 ORDER BY m.last_matched_at DESC",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(db_error)?;
+    let related_jobs = sqlx::query_as::<_, RelatedJob>(
+        "SELECT o.id, o.title, o.company, o.source, o.location, o.status, o.first_seen_at,
+                CASE WHEN o.id = j.repost_of THEN 'repost_of'
+                     WHEN o.repost_of = j.id THEN 'reposted_as'
+                     ELSE 'possible_duplicate' END AS relation
+         FROM jobs j JOIN jobs o ON o.id <> j.id
+              AND (o.id = j.repost_of OR o.repost_of = j.id OR o.fingerprint = j.fingerprint)
+         WHERE j.id = $1
+         ORDER BY o.first_seen_at DESC
+         LIMIT 20",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(db_error)?;
+    let events = load_events(&state, id).await?;
+    Ok(Json(WorkspaceResponse { job, freshness, analysis_status, analysis, sources, profile_matches, related_jobs, events }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patch(status: Option<&str>, notes: Option<&str>) -> PatchJobRequest {
+        PatchJobRequest { status: status.map(Into::into), notes: notes.map(Into::into), decision_notes: None }
+    }
+
+    #[test]
+    fn patch_requires_a_field_and_a_known_status() {
+        assert!(validate_patch(&PatchJobRequest::default()).is_err());
+        assert!(validate_patch(&patch(Some("shortlisted"), None)).is_ok());
+        assert!(validate_patch(&patch(Some("archived"), None)).is_err());
+        // Empty notes are allowed: they clear the field.
+        assert!(validate_patch(&patch(None, Some(""))).is_ok());
+        assert!(validate_patch(&patch(None, Some(&"x".repeat(MAX_NOTES_CHARS + 1)))).is_err());
+    }
 }

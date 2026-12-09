@@ -1,0 +1,45 @@
+[
+  {
+    "id": "a1b2c3d4-0001",
+    "text": "Backend Engineer",
+    "categories": {
+      "location": "Pune, India",
+      "commitment": "Full-time",
+      "team": "Platform",
+      "department": "Engineering",
+      "allLocations": ["Pune, India", "Remote"]
+    },
+    "country": "IN",
+    "workplaceType": "hybrid",
+    "hostedUrl": "https://jobs.lever.co/acme/a1b2c3d4-0001",
+    "applyUrl": "https://jobs.lever.co/acme/a1b2c3d4-0001/apply",
+    "createdAt": 1764000000000,
+    "descriptionPlain": "Build services in Rust and Go.",
+    "lists": [
+      { "text": "Requirements", "content": "<li>3+ years of Rust</li><li>PostgreSQL</li>" }
+    ],
+    "additionalPlain": "We offer great benefits.",
+    "salaryRange": { "min": 2000000, "max": 3000000, "currency": "INR", "interval": "per-year-salary" }
+  },
+  {
+    "id": "a1b2c3d4-0002",
+    "text": "Support Engineer (Contract)",
+    "categories": { "location": "Remote", "commitment": "Contract" },
+    "workplaceType": "remote",
+    "hostedUrl": "https://jobs.lever.co/acme/a1b2c3d4-0002",
+    "applyUrl": "https://jobs.lever.co/acme/a1b2c3d4-0002/apply",
+    "createdAt": 1764100000000,
+    "descriptionPlain": "Help customers.",
+    "salaryRange": { "min": 40, "max": 60, "currency": "USD", "interval": "per-hour-wage" }
+  },
+  {
+    "id": "a1b2c3d4-0003",
+    "text": "Data Analyst",
+    "categories": { "location": "Mumbai" },
+    "workplaceType": "onsite",
+    "hostedUrl": "javascript:alert(1)",
+    "applyUrl": "https://jobs.lever.co/acme/a1b2c3d4-0003/apply",
+    "createdAt": 1764200000000,
+    "description": "<p>Analyze data with SQL.</p>"
+  }
+]

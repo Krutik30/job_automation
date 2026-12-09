@@ -1,0 +1,51 @@
+{
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "5f0e1c2a-aaaa-4bbb-8ccc-000000000001",
+      "title": "Staff Software Engineer",
+      "department": "Engineering",
+      "team": "Infrastructure",
+      "employmentType": "FullTime",
+      "location": "Bengaluru",
+      "secondaryLocations": [{ "location": "Remote - India" }],
+      "publishedAt": "2026-11-25T08:00:00.000+00:00",
+      "isListed": true,
+      "isRemote": false,
+      "workplaceType": "Hybrid",
+      "jobUrl": "https://jobs.ashbyhq.com/acme/5f0e1c2a-aaaa-4bbb-8ccc-000000000001",
+      "applyUrl": "https://jobs.ashbyhq.com/acme/5f0e1c2a-aaaa-4bbb-8ccc-000000000001/application",
+      "descriptionHtml": "<p>Lead infrastructure work.</p>",
+      "descriptionPlain": "Lead infrastructure work.",
+      "compensation": {
+        "compensationTierSummary": "INR 45L - 60L",
+        "summaryComponents": [
+          { "compensationType": "Salary", "interval": "1 YEAR", "currencyCode": "INR", "minValue": 4500000, "maxValue": 6000000 }
+        ]
+      }
+    },
+    {
+      "id": "5f0e1c2a-aaaa-4bbb-8ccc-000000000002",
+      "title": "Hidden Role",
+      "isListed": false,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/5f0e1c2a-aaaa-4bbb-8ccc-000000000002",
+      "descriptionPlain": "Not public."
+    },
+    {
+      "id": "5f0e1c2a-aaaa-4bbb-8ccc-000000000003",
+      "title": "Remote QA Engineer",
+      "employmentType": "Contract",
+      "location": "Remote",
+      "isListed": true,
+      "isRemote": true,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/5f0e1c2a-aaaa-4bbb-8ccc-000000000003",
+      "applyUrl": "https://jobs.ashbyhq.com/acme/5f0e1c2a-aaaa-4bbb-8ccc-000000000003/application",
+      "descriptionPlain": "Test things."
+    },
+    {
+      "id": "5f0e1c2a-aaaa-4bbb-8ccc-000000000004",
+      "isListed": true,
+      "jobUrl": "https://jobs.ashbyhq.com/acme/5f0e1c2a-aaaa-4bbb-8ccc-000000000004"
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "0-legal-notice": "Test fixture, not real data.",
+  "job-count": 3,
+  "jobs": [
+    {
+      "id": "fixture-remotive-1",
+      "url": "https://remotive.com/remote-jobs/software-dev/fixture-remotive-1",
+      "title": "Senior Rust Backend Engineer",
+      "company_name": "Fixture Co Alpha",
+      "category": "Software Development",
+      "tags": ["rust", "postgresql", "aws"],
+      "job_type": "full_time",
+      "publication_date": "2026-12-01T09:30:00",
+      "candidate_required_location": "Worldwide",
+      "salary": "$120k - $150k",
+      "description": "<p>Build APIs.</p><ul><li>Rust</li><li>PostgreSQL</li></ul><p>5+ years of experience.</p>"
+    },
+    {
+      "id": "fixture-remotive-2",
+      "url": "https://remotive.com/remote-jobs/design/fixture-remotive-2",
+      "title": "Product Designer",
+      "company_name": "Fixture Co Alpha",
+      "category": "Design",
+      "tags": ["figma"],
+      "job_type": "contract",
+      "publication_date": "2026-11-28T12:00:00",
+      "candidate_required_location": "USA only",
+      "salary": "",
+      "description": "<p>Design things.</p>"
+    },
+    {
+      "id": "fixture-remotive-3",
+      "url": "https://remotive.com/remote-jobs/x/fixture-remotive-3",
+      "title": "",
+      "company_name": "Fixture Co Alpha",
+      "description": ""
+    }
+  ]
+}

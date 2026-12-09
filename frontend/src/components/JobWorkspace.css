@@ -1,0 +1,87 @@
+/* Job Opportunity Workspace: side panel on desktop, full-screen sheet on phones. */
+.ws-overlay { position: fixed; inset: 0; z-index: 60; background: rgba(10, 14, 26, .45); display: flex; justify-content: flex-end; }
+.ws {
+  width: min(820px, 100%); height: 100%; background: #f7f8fb; display: flex; flex-direction: column;
+  box-shadow: -8px 0 30px rgba(0, 0, 0, .18);
+}
+.ws-head { background: #fff; padding: 18px 24px 0; border-bottom: 1px solid #e6e9f0; position: relative; }
+.ws-head h2 { margin: 4px 48px 4px 0; font-size: 22px; line-height: 1.25; }
+.ws-sub { margin: 0 0 8px; color: #5f6678; font-size: 14px; }
+.ws-close {
+  position: absolute; top: 14px; right: 16px; width: 44px; height: 44px; border: 0; border-radius: 10px;
+  background: #f0f1f6; font-size: 22px; cursor: pointer;
+}
+.ws-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.ws-chip { border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; background: #eef1f7; color: #343a48; }
+.ws-fit { background: #ecebff; color: #4a3fb0; }
+.ws-tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.ws-tabs::-webkit-scrollbar { display: none; }
+.ws-tabs button {
+  flex: 0 0 auto; border: 0; background: transparent; padding: 12px 14px; min-height: 44px; font: inherit; font-size: 14px;
+  color: #5f6678; border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap;
+}
+.ws-tabs button.active { color: #171d30; font-weight: 650; border-bottom-color: #7775ed; }
+.ws-tabs small { color: #9aa1b3; }
+.ws-body { flex: 1; overflow-y: auto; padding: 20px 24px 28px; }
+.ws-muted { color: #6b7285; }
+.ws-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.ws-wide { grid-column: 1 / -1; }
+.ws-card { background: #fff; border: 1px solid #e6e9f0; border-radius: 12px; padding: 14px 16px; font-size: 14px; }
+.ws-card h4 { margin: 0 0 8px; font-size: 14px; }
+.ws-card textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 15px; padding: 10px; border: 1px solid #d5dae5; border-radius: 8px; }
+.ws-facts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin: 0; }
+.ws-facts div { background: #fff; border: 1px solid #e6e9f0; border-radius: 10px; padding: 10px 12px; }
+.ws-facts dt { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: #8a91a4; }
+.ws-facts dd { margin: 2px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+.ws-mini { margin: 0; padding-left: 18px; font-size: 14px; }
+.ws-mini li + li { margin-top: 4px; }
+.ws-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ws-inline { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-top: 8px; }
+.ws-inline select { min-height: 40px; }
+.ws-description p { white-space: pre-wrap; line-height: 1.6; font-size: 15px; background: #fff; border: 1px solid #e6e9f0; border-radius: 12px; padding: 16px; margin: 0; }
+.ws-score { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ws-score b { font-size: 40px; color: #4a3fb0; }
+.ws-components { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 10px; }
+.ws-components li { background: #fff; border: 1px solid #e6e9f0; border-left: 4px solid #c9cedb; border-radius: 10px; padding: 10px 12px; }
+.ws-components li.st-match { border-left-color: #2e9e5b; }
+.ws-components li.st-partial { border-left-color: #d6a019; }
+.ws-components li.st-does_not_match { border-left-color: #c43c3c; }
+.ws-components li.st-not_evidenced { border-left-color: #8a91a4; border-left-style: dashed; }
+.ws-pill { margin-left: auto; font-weight: 700; }
+.ws-bar { display: block; height: 6px; background: #eef1f7; border-radius: 3px; margin: 6px 0; overflow: hidden; }
+.ws-bar em { display: block; height: 100%; background: #7775ed; }
+.ws-skills { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 6px; font-size: 14px; }
+.ws-skills li { background: #fff; border: 1px solid #e6e9f0; border-radius: 8px; padding: 8px 10px; }
+.ws-skills li.sk-demonstrated { border-left: 4px solid #2e9e5b; }
+.ws-skills li.sk-partial { border-left: 4px solid #d6a019; }
+.ws-skills li.sk-learning { border-left: 4px solid #7775ed; }
+.ws-skills li.sk-not_evidenced { border-left: 4px dashed #8a91a4; }
+.ws-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.ws-list li { background: #fff; border: 1px solid #e6e9f0; border-radius: 10px; padding: 12px 14px; font-size: 14px; }
+.ws-timeline { list-style: none; padding: 0 0 0 16px; margin: 0; border-left: 2px solid #e1e5ee; }
+.ws-timeline li { position: relative; padding: 0 0 16px 12px; font-size: 14px; }
+.ws-timeline li::before { content: ''; position: absolute; left: -23px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: #7775ed; }
+.ws-timeline time { display: block; font-size: 12px; color: #8a91a4; }
+.ws-timeline p { margin: 4px 0 0; color: #4b5263; }
+.ws-planned { background: #fff; border: 1px dashed #cfd5e2; border-radius: 12px; padding: 20px; }
+.ws-actions {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: #fff; border-top: 1px solid #e6e9f0;
+  padding: 12px 24px calc(12px + env(safe-area-inset-bottom));
+}
+.ws-actions select, .ws-actions button, .ws-actions a { min-height: 44px; }
+.ws-actions select { padding: 0 10px; border-radius: 8px; border: 1px solid #d5dae5; font: inherit; }
+.ws-btn { border: 1px solid #d5dae5; background: #fff; border-radius: 8px; padding: 0 14px; font: inherit; font-size: 14px; cursor: pointer; }
+.ws-reject { color: #a32727; }
+.ws-actions .jobs-apply { display: inline-grid; place-items: center; padding: 0 14px; }
+
+@media (max-width: 760px) {
+  .ws { width: 100%; box-shadow: none; }
+  .ws-head { padding: calc(10px + env(safe-area-inset-top)) 16px 0; }
+  .ws-head h2 { font-size: 19px; }
+  .ws-body { padding: 16px; }
+  .ws-grid { grid-template-columns: 1fr; }
+  .ws-facts { grid-template-columns: 1fr 1fr; }
+  .ws-actions { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr 1fr; }
+  .ws-actions select { grid-column: 1 / -1; }
+  .ws-actions .jobs-primary, .ws-actions .jobs-apply { grid-column: span 1; }
+}

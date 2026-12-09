@@ -1,15 +1,29 @@
 //! Part 1 — Job collection & intelligence.
 
-pub mod ai;
+// The former `ai` module (optional Anthropic API fallback) was removed in
+// Milestone 2: job descriptions and career data are only processed by the
+// local Ollama instance.
 pub mod analysis;
+pub mod catalog;
+pub mod dedup;
 pub mod extract;
 pub mod fit;
+pub mod freshness;
+pub mod intelligence;
+pub mod jd_extract;
+pub mod locations;
+pub mod matching;
+pub mod ollama;
+pub mod profiles;
+pub mod search;
 pub mod skills;
 pub mod sources;
 pub mod text;
+pub mod worker;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::FromRow;
 use std::{sync::OnceLock, time::Duration};
 use uuid::Uuid;
@@ -71,6 +85,33 @@ pub struct JobListItem {
     pub fit_label: Option<String>,
     pub analysis_method: Option<String>,
     pub analyzed_at: Option<DateTime<Utc>>,
+    /// Employer / source application URL (falls back to `job_url` in the UI).
+    pub apply_url: Option<String>,
+    /// not_requested | pending | running | completed | failed
+    pub analysis_status: String,
+    pub analysis_error: Option<String>,
+    pub analysis_model: Option<String>,
+    /// Demonstrated skills (JSON array of strings).
+    pub matching_skills: Option<Value>,
+    /// Required skills without saved evidence (JSON array of strings).
+    pub missing_skills: Option<Value>,
+    pub match_explanation: Option<String>,
+    // --- Milestone 2 -----------------------------------------------------
+    pub analysis_requested_at: Option<DateTime<Utc>>,
+    pub analysis_started_at: Option<DateTime<Utc>>,
+    pub analysis_finished_at: Option<DateTime<Utc>>,
+    /// new | active | possibly_expired | expired | reposted | closed
+    pub freshness: String,
+    pub freshness_reason: String,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub last_verified_at: Option<DateTime<Utc>>,
+    pub reposted_at: Option<DateTime<Utc>>,
+    pub lifecycle_override: Option<String>,
+    /// Number of source postings linked to this canonical job.
+    pub source_count: i64,
+    /// Job Fit confidence (high | medium | low) of the stored analysis.
+    pub fit_confidence: Option<String>,
 }
 
 /// Input for creating/updating a job. Also used as the "draft" returned by

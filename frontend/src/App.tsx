@@ -18,6 +18,49 @@ import type {
 import './App.css'
 import CareerData from './components/CareerData'
 import Jobs from './components/Jobs'
+import ResumeStudio from './components/ResumeStudio'
+import SourceManagement from './components/SourceManagement'
+import { useOnline } from './pwa'
+
+/** Navigation shared by the desktop sidebar, the mobile menu and the
+ *  mobile bottom bar. Planned entries are placeholders for later milestones. */
+const NAV: Array<{ href: string; label: string; short?: string; group: string; planned?: string }> = [
+  { href: '#dashboard', label: 'Dashboard', group: 'WORKSPACE', planned: 'Milestone 6' },
+  { href: '#profile', label: 'My Profile', short: 'Profile', group: 'WORKSPACE' },
+  { href: '#jobs', label: 'Job Inbox', short: 'Inbox', group: 'WORKSPACE' },
+  { href: '#search-profiles', label: 'Search Profiles', group: 'WORKSPACE' },
+  { href: '#sources', label: 'Sources', short: 'Sources', group: 'WORKSPACE' },
+  { href: '#applications', label: 'Applications', group: 'WORKSPACE', planned: 'Milestones 3–4' },
+  { href: '#resume', label: 'Resume Studio', short: 'Resume', group: 'CAREER TOOLS' },
+  { href: '#interviews', label: 'Interview Preparation', group: 'CAREER TOOLS', planned: 'Milestone 5' },
+]
+/** Bottom bar on phones: the four most-used sections. */
+const BOTTOM_NAV = ['#jobs', '#sources', '#resume', '#profile']
+
+function NavLinks({ active, onNavigate }: { active: string; onNavigate?: () => void }) {
+  let group = ''
+  return (
+    <nav aria-label="Main">
+      {NAV.map((item) => {
+        const heading = item.group !== group ? <p className="nav-heading">{(group = item.group)}</p> : null
+        return (
+          <div key={item.href}>
+            {heading}
+            {item.planned ? (
+              <span className="nav-item nav-planned" aria-disabled="true" title={`Planned (${item.planned})`}>
+                {item.label} <small>planned</small>
+              </span>
+            ) : (
+              <a className={`nav-item ${active === item.href ? 'active' : ''}`} href={item.href} aria-current={active === item.href ? 'page' : undefined} onClick={onNavigate}>
+                {item.label}
+              </a>
+            )}
+          </div>
+        )
+      })}
+    </nav>
+  )
+}
 
 const emptyForm: ProfileInput = {
   full_name: '',
@@ -38,6 +81,20 @@ function App() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState(false)
+  // Job Inbox → Resume Studio hand-off (token re-triggers for the same job).
+  const [resumeJobId, setResumeJobId] = useState<string | null>(null)
+  const [resumeToken, setResumeToken] = useState(0)
+  // Source imports add jobs: bump to refresh the Job Inbox.
+  const [jobsToken, setJobsToken] = useState(0)
+  const [activeHash, setActiveHash] = useState(() => window.location.hash || '#profile')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const online = useOnline()
+
+  useEffect(() => {
+    const onHash = () => setActiveHash(window.location.hash || '#profile')
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
 
   const loadProfile = useCallback(async () => {
     setLoading(true)
@@ -150,51 +207,33 @@ function App() {
           <div className="brand-icon">J</div>
           <span>Job Search OS</span>
         </div>
-
-        <nav>
-          <p className="nav-heading">WORKSPACE</p>
-
-          <a className="nav-item" href="#dashboard">
-            Dashboard
-          </a>
-
-          <a className="nav-item active" href="#profile">
-            My Profile
-          </a>
-
-          <a className="nav-item" href="#jobs">
-            Job Repository
-          </a>
-
-          <a className="nav-item" href="#applications">
-            Applications
-          </a>
-
-          <p className="nav-heading">CAREER TOOLS</p>
-
-          <a className="nav-item" href="#resume">
-            Resume Studio
-          </a>
-
-          <a className="nav-item" href="#interviews">
-            Interview Preparation
-          </a>
-        </nav>
-
-        <div className="sidebar-footer">
-          M1 · User Profile
-        </div>
+        <NavLinks active={activeHash} />
+        <div className="sidebar-footer">Milestone 2 · Job Intelligence</div>
       </aside>
+
+      {/* Phones: slide-in menu with the full navigation. */}
+      {menuOpen && (
+        <div className="mobile-menu-overlay" onClick={() => setMenuOpen(false)}>
+          <div className="mobile-menu" role="dialog" aria-modal="true" aria-label="Menu" onClick={(e) => e.stopPropagation()}>
+            <button className="mobile-menu-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}>×</button>
+            <NavLinks active={activeHash} onNavigate={() => setMenuOpen(false)} />
+          </div>
+        </div>
+      )}
 
       <main className="main-content">
         <header className="topbar">
+          <button className="menu-button" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button>
           <span>Personal Job Search OS</span>
-          <span className="environment">
-            PROFILE MANAGEMENT
-          </span>
+          <span className="environment">{online ? 'LOCAL · PRIVATE' : 'OFFLINE'}</span>
         </header>
+        {!online && (
+          <div className="offline-banner" role="status">
+            You are offline. Saved pages stay visible, but searching, saving, analysis and exports need the backend — they will fail until you reconnect.
+          </div>
+        )}
 
-        <section className="dashboard profile-dashboard">
+        <section className="dashboard profile-dashboard" id="profile">
           <div className="page-heading">
             <div>
               <p className="eyebrow">YOUR CAREER WORKSPACE</p>
@@ -443,8 +482,32 @@ function App() {
             </>
           )}
         </section>
-        <Jobs />
+        <Jobs
+          refreshToken={jobsToken}
+          onOpenResumeStudio={(job) => {
+            setResumeJobId(job.id)
+            setResumeToken((t) => t + 1)
+          }}
+        />
+        <SourceManagement onJobsChanged={() => setJobsToken((t) => t + 1)} />
+        <ResumeStudio
+          requestedJobId={resumeJobId}
+          requestToken={resumeToken}
+        />
       </main>
+
+      {/* Phones: thumb-reachable bottom navigation. */}
+      <nav className="bottom-nav" aria-label="Quick navigation">
+        {BOTTOM_NAV.map((href) => {
+          const item = NAV.find((n) => n.href === href)!
+          return (
+            <a key={href} href={href} className={activeHash === href ? 'active' : ''} aria-current={activeHash === href ? 'page' : undefined}>
+              {item.short ?? item.label}
+            </a>
+          )
+        })}
+        <button onClick={() => setMenuOpen(true)} aria-label="More sections">More</button>
+      </nav>
     </div>
   )
 }

@@ -1,0 +1,41 @@
+[
+  {
+    "last_updated": 1764900000,
+    "legal": "Test fixture, not real data."
+  },
+  {
+    "slug": "fixture-remoteok-1",
+    "id": "fixture-remoteok-1",
+    "epoch": 1764600000,
+    "date": "2026-12-01T14:40:00+00:00",
+    "company": "Fixture Co Gamma",
+    "position": "Backend Engineer (Rust)",
+    "tags": ["rust", "backend", "dev"],
+    "location": "Worldwide",
+    "salary_min": 90000,
+    "salary_max": 130000,
+    "description": "<p>We need a Rust engineer with PostgreSQL experience.</p>",
+    "apply_url": "https://fixture-gamma.example.com/careers/apply/1",
+    "url": "https://remoteok.com/remote-jobs/fixture-remoteok-1"
+  },
+  {
+    "slug": "fixture-remoteok-2",
+    "id": "fixture-remoteok-2",
+    "epoch": 1764700000,
+    "company": "Fixture Co Gamma",
+    "position": "Frontend Engineer",
+    "tags": ["react"],
+    "location": "",
+    "salary_min": 0,
+    "salary_max": 0,
+    "description": "<p>React and TypeScript.</p>",
+    "apply_url": "https://fixture-gamma.example.com/careers/apply/2",
+    "url": "https://remoteok.com/remote-jobs/fixture-remoteok-2"
+  },
+  {
+    "slug": "fixture-remoteok-3",
+    "id": "fixture-remoteok-3",
+    "position": "No company here",
+    "url": "https://remoteok.com/remote-jobs/fixture-remoteok-3"
+  }
+]

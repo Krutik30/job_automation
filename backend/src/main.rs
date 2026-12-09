@@ -28,6 +28,31 @@ async fn main() -> anyhow::Result<()> {
     // Apply pending SQL migrations.
     run_migrations(&db).await?;
 
+    // Searches/analyses left running by a previous process cannot resume.
+    job_search_os_backend::jobs::search::recover_interrupted(&db)
+        .await
+        .context("Failed to reset interrupted job searches")?;
+    job_search_os_backend::resume::store::recover_interrupted(&db)
+        .await
+        .context("Failed to reset interrupted resume generations")?;
+    match job_search_os_backend::jobs::ollama::config() {
+        Some(cfg) => tracing::info!(
+            model = %cfg.model,
+            base_url = %cfg.base_url,
+            timeout_secs = cfg.timeout.as_secs(),
+            num_ctx = cfg.num_ctx,
+            num_predict = cfg.num_predict,
+            "Ollama analysis enabled"
+        ),
+        None => tracing::warn!("OLLAMA_MODEL is not set: jobs get rules-based analysis only"),
+    }
+
+    // Analysis watchdog: runs queued/recovered analyses and fails stuck ones.
+    job_search_os_backend::jobs::worker::spawn_watchdog(db.clone());
+
+    // Scheduled search profiles (only while this process runs).
+    job_search_os_backend::jobs::profiles::spawn_scheduler(db.clone());
+
     // Initialize shared application state.
     let state = AppState::new(config.clone(), db);
 

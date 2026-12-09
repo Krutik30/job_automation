@@ -71,6 +71,18 @@ impl AppError {
         }
     }
 
+    /// An external service (e.g. a job board API) failed. The message is
+    /// shown to the user because it explains what to fix or retry.
+    pub fn upstream(message: impl Into<String>) -> Self {
+        let message = message.into();
+
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "UPSTREAM_ERROR",
+            message: message.clone(),
+            internal_error: message,
+        }
+    }
 }
 
 impl IntoResponse for AppError {

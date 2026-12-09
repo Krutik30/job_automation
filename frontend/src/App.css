@@ -57,6 +57,22 @@
   color: #fff;
 }
 
+/* Navigation entries for modules that are not implemented yet. */
+.nav-item.nav-planned,
+.nav-item.nav-planned:hover {
+  background: transparent;
+  color: #6f7891;
+  cursor: default;
+}
+
+.nav-planned small {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  margin-left: 4px;
+  opacity: 0.8;
+}
+
 .sidebar-footer {
   margin-top: auto;
   color: #929bb3;
@@ -452,4 +468,59 @@ h1 {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ------------------------------------------------------------------------
+   Milestone 2: responsive shell (desktop sticky sidebar; phone header,
+   slide-in menu and bottom navigation). Later rules override the older
+   700px block above.
+   ------------------------------------------------------------------------ */
+.sidebar { position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+.menu-button, .bottom-nav, .mobile-menu-overlay { display: none; }
+.offline-banner { background: #fff4e0; color: #8a5300; padding: 10px 40px; font-size: 13px; border-bottom: 1px solid #f1dcb3; }
+html { scroll-padding-top: 16px; }
+
+@media (max-width: 760px) {
+  .app { flex-direction: column; }
+  .sidebar { display: none; }
+  .topbar {
+    position: sticky; top: 0; z-index: 30; height: 56px; padding: 0 12px;
+    padding-top: env(safe-area-inset-top); gap: 10px;
+  }
+  .topbar > span:first-of-type { flex: 1; font-size: 15px; }
+  .menu-button {
+    display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 10px;
+    background: #f0f1f6; font-size: 20px; cursor: pointer;
+  }
+  .offline-banner { padding: 10px 16px; }
+  html { scroll-padding-top: 64px; }
+  .main-content { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+
+  .bottom-nav {
+    display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    background: #171d30; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); gap: 4px;
+  }
+  .bottom-nav a, .bottom-nav button {
+    flex: 1; min-height: 48px; display: grid; place-items: center; border-radius: 10px;
+    color: #c6ccdc; text-decoration: none; font: inherit; font-size: 12px; font-weight: 600;
+    background: transparent; border: 0; cursor: pointer;
+  }
+  .bottom-nav a.active { background: #303854; color: #fff; }
+
+  .mobile-menu-overlay { display: block; position: fixed; inset: 0; z-index: 50; background: rgba(10, 14, 26, .5); }
+  .mobile-menu {
+    position: absolute; top: 0; bottom: 0; left: 0; width: min(82vw, 320px); overflow-y: auto;
+    background: #171d30; color: #fff; padding: calc(16px + env(safe-area-inset-top)) 14px 24px;
+  }
+  .mobile-menu .nav-item { padding: 14px 12px; font-size: 15px; }
+  .mobile-menu-close {
+    float: right; width: 44px; height: 44px; border: 0; border-radius: 10px; background: #303854;
+    color: #fff; font-size: 22px; cursor: pointer;
+  }
+  .dashboard { padding: 24px 16px 40px; }
+  .page-heading h1 { font-size: 26px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
 }

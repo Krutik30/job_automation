@@ -5,7 +5,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::LazyLock};
 
-use super::{Job, skills, text::truncate};
+use super::{Job, skills, text::{contains_term, truncate}};
 
 // ---------------------------------------------------------------------------
 // Result types (shared by rules engine and AI engine)
@@ -19,6 +19,13 @@ pub struct ExperienceRequirement {
     pub statements: Vec<String>,
 }
 
+/// Structured job description analysis.
+///
+/// Top-level fields are the *effective* values used by Job Fit and the UI.
+/// They come from deterministic rules over the posting text; when Ollama
+/// ran, validated AI additions are merged in and every AI contribution is
+/// also listed separately in [`JdAnalysis::ai`] so facts and interpretations
+/// stay distinguishable. Absent information stays `None` / empty.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JdAnalysis {
@@ -28,6 +35,7 @@ pub struct JdAnalysis {
     pub technologies: Vec<String>,
     pub experience: ExperienceRequirement,
     pub responsibilities: Vec<String>,
+    /// Lines mentioning degrees or certifications (verbatim from the posting).
     pub qualifications: Vec<String>,
     pub keywords: Vec<String>,
     pub location: Option<String>,
@@ -36,8 +44,66 @@ pub struct JdAnalysis {
     /// intern | junior | mid | senior | lead | staff | principal | manager | director | not_specified
     pub seniority: String,
     pub employment_type: Option<String>,
+    /// Only when explicitly stated (saved salary field or verbatim posting text).
     pub salary: Option<String>,
     pub concerns: Vec<String>,
+
+    // --- Milestone 2 additions (absent in older stored analyses) -----------
+    /// Job title as saved.
+    pub title: String,
+    /// Industry / domain keywords found in the posting text.
+    pub domains: Vec<String>,
+    /// Education requirement lines (verbatim).
+    pub education: Vec<String>,
+    /// Certification requirement lines (verbatim).
+    pub certifications: Vec<String>,
+    /// Unclear or contradictory points.
+    pub ambiguities: Vec<String>,
+    /// rules | ai_assisted
+    pub method: String,
+    /// Where each required/preferred skill came from.
+    pub skill_sources: Vec<SkillSource>,
+    /// What Ollama contributed (interpretations), when it ran.
+    pub ai: Option<AiJdNotes>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkillSource {
+    pub skill: String,
+    /// required | preferred
+    pub importance: String,
+    /// rules | ai | both
+    pub source: String,
+}
+
+/// Ollama's contribution to a JD analysis. Everything here is an AI
+/// interpretation of the posting; values that were merged into the
+/// effective analysis were first checked against the posting text.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiJdNotes {
+    pub provider: String,
+    pub model: String,
+    pub prompt_version: String,
+    pub summary: String,
+    pub seniority: String,
+    pub domain: Option<String>,
+    pub required_skills: Vec<String>,
+    pub preferred_skills: Vec<String>,
+    pub responsibilities: Vec<String>,
+    pub education: Vec<String>,
+    pub certifications: Vec<String>,
+    pub required_years: Option<f32>,
+    pub concerns: Vec<String>,
+    pub ambiguities: Vec<String>,
+    /// Effective fields that use an AI value (e.g. "seniority", "skill: Kafka").
+    pub accepted: Vec<String>,
+    /// AI claims dropped because they could not be found in the posting.
+    pub rejected: Vec<String>,
+    /// True when the stored AI extraction was reused (same posting text,
+    /// model and prompt version) and only the fit was recomputed.
+    pub reused: bool,
 }
 
 /// Reference to a saved career record that supports a claim.
@@ -96,6 +162,68 @@ pub struct FitAnalysis {
     pub questions: Vec<String>,
     pub candidate_years: Option<f32>,
     pub candidate_seniority: Option<String>,
+
+    // --- Milestone 2: transparent Job Fit Score (absent in older rows) -----
+    /// Scoring method id, e.g. "job-fit-v2" (deterministic; no LLM score).
+    pub method: String,
+    /// Weighted components; `score: None` = not assessed (excluded).
+    pub components: Vec<FitComponent>,
+    /// One entry per required/preferred skill.
+    pub skills: Vec<SkillAssessment>,
+    /// Sum of the weights that could be assessed (0-100).
+    pub assessed_weight: u32,
+    /// high | medium | low, from `assessed_weight`.
+    pub confidence: String,
+    pub disclaimer: String,
+}
+
+/// One weighted part of the Job Fit Score.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FitComponent {
+    /// required_skills | preferred_skills | experience | title | responsibilities | domain | seniority
+    pub key: String,
+    pub label: String,
+    /// Percent weight before renormalization.
+    pub weight: u32,
+    /// 0-100, or `None` when it could not be assessed.
+    pub score: Option<u8>,
+    /// match | partial | does_not_match | not_evidenced | not_assessed
+    pub status: String,
+    pub detail: String,
+    pub evidence: Vec<EvidenceRef>,
+    /// Item-level detail (e.g. each responsibility and the record covering it).
+    pub items: Vec<FitItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FitItem {
+    pub text: String,
+    /// match | partial | not_evidenced
+    pub status: String,
+    pub matched_terms: Vec<String>,
+    pub evidence: Vec<EvidenceRef>,
+}
+
+/// How one JD skill relates to the saved career evidence.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkillAssessment {
+    pub skill: String,
+    /// required | preferred
+    pub importance: String,
+    /// demonstrated  used in a saved work experience or project
+    /// partial       listed in skills / certification / education / evidence only
+    /// learning      only listed as beginner or marked learning/interested
+    /// not_evidenced no saved record mentions it (not the same as lacking it)
+    pub status: String,
+    /// Credit used in the score: 1.0, 0.5 or 0.0.
+    pub credit: f32,
+    pub note: String,
+    pub evidence: Vec<EvidenceRef>,
+    /// Related skills you have (transferable; never counted as a match).
+    pub related: Vec<String>,
 }
 
 pub fn label_for_score(score: u8) -> &'static str {
@@ -406,6 +534,42 @@ const STOPWORDS: &[&str] = &[
     "if", "so", "do", "up", "no", "yes", "end", "full", "key", "across", "build", "building",
 ];
 
+/// Crude stem so "designing", "designed" and "designs" compare equal.
+pub fn stem(word: &str) -> String {
+    let w = word.to_lowercase();
+    for suffix in ["ing", "ed", "es", "s"] {
+        if w.chars().count() > suffix.len() + 4 {
+            if let Some(base) = w.strip_suffix(suffix) {
+                return base.to_string();
+            }
+        }
+    }
+    w
+}
+
+/// Distinct, stemmed, meaningful words (length >= 4, not stopwords).
+/// Used for responsibility and title overlap in Job Fit.
+pub fn significant_terms(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in tokenize(text) {
+        if token.chars().count() < 4 || STOPWORDS.contains(&token.as_str()) || ACTION_FILLER.contains(&token.as_str()) {
+            continue;
+        }
+        let s = stem(&token);
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Generic verbs that say nothing about the work itself.
+const ACTION_FILLER: &[&str] = &[
+    "collaborate", "collaborating", "partner", "partnering", "contribute", "contributing",
+    "participate", "participating", "responsible", "closely", "various", "multiple", "other",
+    "ensuring", "drive", "driving", "deliver", "delivering", "maintain", "maintaining",
+];
+
 fn tokenize(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !(c.is_alphanumeric() || c == '+' || c == '#'))
@@ -460,6 +624,51 @@ fn extract_keywords(description: &str, skills_found: &[String]) -> Vec<String> {
 
     keywords.truncate(28);
     keywords
+}
+
+// ---------------------------------------------------------------------------
+// Domains
+// ---------------------------------------------------------------------------
+
+/// Industry / domain → phrases that identify it. Deliberately specific:
+/// generic words ("security", "media", "data") are not used.
+pub const DOMAINS: &[(&str, &[&str])] = &[
+    ("Healthcare", &["healthcare", "health care", "healthtech", "health tech", "clinical", "hospital", "patient", "ehr", "emr", "hipaa", "medical", "pharma", "life sciences"]),
+    ("Fintech / Financial services", &["fintech", "payments", "banking", "lending", "financial services", "trading", "wealth management", "capital markets", "neobank"]),
+    ("Insurance", &["insurance", "insurtech"]),
+    ("E-commerce / Retail", &["e-commerce", "ecommerce", "online retail", "retail", "marketplace"]),
+    ("Education", &["edtech", "education technology", "e-learning", "elearning", "learning management"]),
+    ("Logistics / Supply chain", &["logistics", "supply chain", "warehouse", "fleet management", "shipping"]),
+    ("Travel / Hospitality", &["travel", "hospitality", "airline", "booking platform"]),
+    ("Telecom", &["telecom", "telecommunications", "5g", "network operator"]),
+    ("Advertising / Marketing tech", &["adtech", "ad tech", "martech", "programmatic advertising"]),
+    ("Cybersecurity", &["cybersecurity", "cyber security", "information security", "infosec", "threat detection", "security operations"]),
+    ("Gaming", &["gaming", "game studio", "game development"]),
+    ("Real estate / Proptech", &["proptech", "real estate"]),
+    ("Energy / Climate", &["renewable energy", "climate tech", "cleantech", "energy sector", "utilities"]),
+    ("Automotive / Mobility", &["automotive", "mobility", "electric vehicle"]),
+    ("Government / Public sector", &["government", "public sector", "govtech"]),
+    ("HR tech", &["hr tech", "hrtech", "recruiting platform", "payroll"]),
+    ("Media / Streaming", &["streaming platform", "video streaming", "publishing", "media company"]),
+];
+
+/// Domains whose identifying phrases appear in `text` (any case).
+pub fn detect_domains(text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    DOMAINS
+        .iter()
+        .filter(|(_, phrases)| phrases.iter().any(|p| contains_term(&lower, p)))
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// Identifying phrases of a domain name (empty for unknown names).
+pub fn domain_phrases(domain: &str) -> &'static [&'static str] {
+    DOMAINS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(domain))
+        .map(|(_, phrases)| *phrases)
+        .unwrap_or(&[])
 }
 
 // ---------------------------------------------------------------------------
@@ -597,6 +806,14 @@ fn detect_experience(lines: &[Line]) -> ExperienceRequirement {
     result.min_years = best_min;
     result.max_years = best_max;
     result
+}
+
+/// Minimum years of experience a job description asks for, if stated
+/// (same rules as the JD analyzer). Used by search-profile experience
+/// filters.
+pub fn required_years(description: &str) -> Option<f32> {
+    let (lines, _) = split_lines(description);
+    detect_experience(&lines).min_years
 }
 
 fn detect_concerns(
@@ -789,6 +1006,51 @@ pub fn analyze_jd(job: &Job, extra_skills: &[String]) -> JdAnalysis {
     }
     let keywords = extract_keywords(description, &all_skills);
 
+    // --- Education / certifications (verbatim lines) ------------------------
+    let cert_terms = ["certification", "certified", "certificate"];
+    let certifications: Vec<String> = qualifications
+        .iter()
+        .filter(|q| {
+            let l = q.to_lowercase();
+            cert_terms.iter().any(|t| l.contains(t))
+        })
+        .cloned()
+        .collect();
+    let education: Vec<String> = qualifications
+        .iter()
+        .filter(|q| !certifications.contains(q))
+        .cloned()
+        .collect();
+
+    // --- Ambiguities ----------------------------------------------------------
+    let mut ambiguities = Vec::new();
+    if !has_required_section && !required_skills.is_empty() && preferred_skills.is_empty() {
+        ambiguities.push(
+            "The posting does not separate required from preferred skills; all detected skills are treated as required."
+                .to_string(),
+        );
+    }
+    if seniority != "not_specified" && detect_seniority(&job.title, None) == "not_specified" {
+        ambiguities.push(format!(
+            "Seniority is not in the title; \"{seniority}\" is inferred from the years of experience requested."
+        ));
+    }
+    let mentions_remote = lower.contains("remote");
+    let mentions_office = ["on-site", "onsite", "in-office", "work from office"].iter().any(|k| lower.contains(k));
+    if mentions_remote && mentions_office && work_arrangement != "hybrid" {
+        ambiguities.push("The posting mentions both remote and on-site/office work; confirm the actual arrangement.".to_string());
+    }
+
+    let skill_sources = required_skills
+        .iter()
+        .map(|s| SkillSource { skill: s.clone(), importance: "required".into(), source: "rules".into() })
+        .chain(preferred_skills.iter().map(|s| SkillSource {
+            skill: s.clone(),
+            importance: "preferred".into(),
+            source: "rules".into(),
+        }))
+        .collect();
+
     let mut analysis = JdAnalysis {
         summary: String::new(),
         required_skills,
@@ -804,6 +1066,14 @@ pub fn analyze_jd(job: &Job, extra_skills: &[String]) -> JdAnalysis {
         employment_type,
         salary,
         concerns: Vec::new(),
+        title: job.title.clone(),
+        domains: detect_domains(&full_text),
+        education,
+        certifications,
+        ambiguities,
+        method: "rules".into(),
+        skill_sources,
+        ai: None,
     };
 
     analysis.concerns = detect_concerns(job, &lower, &analysis);
@@ -892,5 +1162,40 @@ mod tests {
         assert!(a.salary.is_some());
         assert_eq!(a.responsibilities.len(), 2);
         assert!(!a.qualifications.is_empty());
+        // Milestone 2 fields.
+        assert_eq!(a.method, "rules");
+        assert_eq!(a.title, "Senior Backend Engineer");
+        assert_eq!(a.education.len(), 1);
+        assert!(a.certifications.is_empty());
+        assert!(a.skill_sources.iter().all(|s| s.source == "rules"));
+        assert!(a.ai.is_none());
+    }
+
+    #[test]
+    fn detects_domains_conservatively() {
+        let a = analyze_jd(
+            &job("Backend Engineer", "We build software for hospitals and patient records (EHR).\nRequirements:\n- AWS Certified Solutions Architect certification"),
+            &[],
+        );
+        assert_eq!(a.domains, vec!["Healthcare".to_string()]);
+        assert_eq!(a.certifications.len(), 1);
+        // Generic words alone do not imply a domain.
+        assert!(detect_domains("We care about security and social media.").is_empty());
+    }
+
+    #[test]
+    fn never_invents_salary_or_years() {
+        let a = analyze_jd(&job("Engineer", "Build APIs with Rust. Competitive pay."), &[]);
+        assert_eq!(a.salary, None);
+        assert_eq!(a.experience.min_years, None);
+        assert!(a.concerns.iter().any(|c| c.contains("salary")));
+    }
+
+    #[test]
+    fn significant_terms_stem_and_skip_stopwords() {
+        let terms = significant_terms("Designing scalable payment services and designs");
+        assert!(terms.contains(&"design".to_string()));
+        assert!(terms.contains(&"payment".to_string()) || terms.contains(&"paym".to_string()));
+        assert!(!terms.contains(&"and".to_string()));
     }
 }
