@@ -174,41 +174,45 @@ fn to_version(row: VersionRow, current_hash: Option<&str>) -> ResumeVersion {
     }
 }
 
-async fn row(pool: &PgPool, id: Uuid) -> Result<VersionRow, StoreError> {
-    sqlx::query_as::<_, VersionRow>(&format!("SELECT {VERSION_COLUMNS} FROM resume_versions WHERE id = $1"))
+/// A version of `user` (another user's id → NotFound: no IDOR).
+async fn row(pool: &PgPool, user: Uuid, id: Uuid) -> Result<VersionRow, StoreError> {
+    sqlx::query_as::<_, VersionRow>(&format!("SELECT {VERSION_COLUMNS} FROM resume_versions WHERE id = $1 AND user_id = $2"))
         .bind(id)
+        .bind(user)
         .fetch_optional(pool)
         .await?
         .ok_or(StoreError::NotFound("Resume version"))
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> Result<ResumeVersion, StoreError> {
-    let r = row(pool, id).await?;
-    let current = if r.status == "generating" { None } else { Some(profile::load(pool).await?.content_hash()) };
+pub async fn get(pool: &PgPool, user: Uuid, id: Uuid) -> Result<ResumeVersion, StoreError> {
+    let r = row(pool, user, id).await?;
+    let current = if r.status == "generating" { None } else { Some(profile::load(pool, user).await?.content_hash()) };
     Ok(to_version(r, current.as_deref()))
 }
 
-pub async fn list(pool: &PgPool, job_id: Option<Uuid>) -> Result<Vec<VersionSummary>, StoreError> {
+pub async fn list(pool: &PgPool, user: Uuid, job_id: Option<Uuid>) -> Result<Vec<VersionSummary>, StoreError> {
     Ok(sqlx::query_as::<_, VersionSummary>(
         "SELECT id, job_id, job_title, job_company, version_number, status, model,
                 (coverage ->> 'score')::int AS coverage_score, approved_at, created_at, updated_at
          FROM resume_versions
-         WHERE ($1::uuid IS NULL OR job_id = $1)
+         WHERE user_id = $2 AND ($1::uuid IS NULL OR job_id = $1)
          ORDER BY created_at DESC LIMIT 200",
     )
     .bind(job_id)
+    .bind(user)
     .fetch_all(pool)
     .await?)
 }
 
-pub async fn load_job(pool: &PgPool, id: Uuid) -> Result<Job, StoreError> {
+pub async fn load_job(pool: &PgPool, user: Uuid, id: Uuid) -> Result<Job, StoreError> {
     sqlx::query_as::<_, Job>(
         "SELECT id, company, title, location, work_arrangement, employment_type, salary_text,
                 salary_min, salary_max, salary_currency, source, source_job_id, job_url, description,
                 status, decision_notes, notes, posted_at, reviewed_at, created_at, updated_at
-         FROM jobs WHERE id = $1",
+         FROM jobs WHERE id = $1 AND user_id = $2",
     )
     .bind(id)
+    .bind(user)
     .fetch_optional(pool)
     .await?
     .ok_or(StoreError::NotFound("Job"))
@@ -241,18 +245,19 @@ async fn next_version_number(
 }
 
 /// Create a `generating` version and start generation in the background.
-pub async fn start_generation(pool: &PgPool, job_id: Uuid) -> Result<Uuid, StoreError> {
-    let job = load_job(pool, job_id).await?;
+pub async fn start_generation(pool: &PgPool, user: Uuid, job_id: Uuid) -> Result<Uuid, StoreError> {
+    let job = load_job(pool, user, job_id).await?;
     if job.description.trim().chars().count() < 50 {
         return Err(StoreError::Invalid(
             "This job has no meaningful description. Add the full job description to the job first.".into(),
         ));
     }
-    let master = profile::load(pool).await?;
+    let master = profile::load(pool, user).await?;
     if master.is_empty() {
         return Err(StoreError::NoProfile);
     }
-    let import_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM resume_imports ORDER BY created_at DESC LIMIT 1")
+    let import_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM resume_imports WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1")
+        .bind(user)
         .fetch_optional(pool)
         .await?;
 
@@ -272,8 +277,8 @@ pub async fn start_generation(pool: &PgPool, job_id: Uuid) -> Result<Uuid, Store
     let number = next_version_number(&mut tx, Some(job_id)).await?;
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO resume_versions (job_id, job_title, job_company, version_number, source_import_id,
-                                      profile_id, profile_snapshot, profile_hash, status, progress)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'generating', 'Queued')
+                                      profile_id, profile_snapshot, profile_hash, status, progress, user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'generating', 'Queued', $9)
          RETURNING id",
     )
     .bind(job_id)
@@ -284,10 +289,11 @@ pub async fn start_generation(pool: &PgPool, job_id: Uuid) -> Result<Uuid, Store
     .bind(master.profile.as_ref().map(|p| p.id))
     .bind(json!(master))
     .bind(master.content_hash())
+    .bind(user)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    tokio::spawn(run_generation(pool.clone(), id, job, master));
+    tokio::spawn(run_generation(pool.clone(), user, id, job, master));
     Ok(id)
 }
 
@@ -305,7 +311,7 @@ async fn mark_failed(pool: &PgPool, id: Uuid, message: &str) {
     }
 }
 
-async fn run_generation(pool: PgPool, id: Uuid, job: Job, master: MasterProfile) {
+async fn run_generation(pool: PgPool, user: Uuid, id: Uuid, job: Job, master: MasterProfile) {
     let cfg = ollama::config();
     let progress_pool = pool.clone();
     // Run the pipeline in its own task so a panic marks the version failed
@@ -324,7 +330,9 @@ async fn run_generation(pool: PgPool, id: Uuid, job: Job, master: MasterProfile)
                 .await;
             });
         };
-        generate::generate(cfg.as_ref(), &job, &master, &progress).await
+        // Tenant context for AI tasks: prompts contain only this user's data.
+        let call = crate::ai::CallContext { purpose: "resume", priority: 5, job_id: Some(job.id), user_id: Some(user) };
+        crate::ai::with_context(call, generate::generate(cfg.as_ref(), &job, &master, &progress)).await
     });
     let generated = match task.await {
         Ok(generated) => generated,
@@ -549,33 +557,34 @@ pub fn merge_content(validator: &Validator, old: &ResumeContent, mut new: Resume
     new
 }
 
-pub async fn save_content(pool: &PgPool, id: Uuid, content: ResumeContent) -> Result<ResumeVersion, StoreError> {
-    let r = row(pool, id).await?;
+pub async fn save_content(pool: &PgPool, user: Uuid, id: Uuid, content: ResumeContent) -> Result<ResumeVersion, StoreError> {
+    let r = row(pool, user, id).await?;
     editable(&r)?;
     check_limits(&content)?;
     let old: ResumeContent = parse(r.content.clone(), "content")?;
     let jd: JdProfile = parse(r.jd_analysis.clone(), "job analysis")?;
-    let master = profile::load(pool).await?;
+    let master = profile::load(pool, user).await?;
     let validator = Validator::new(&master);
     let merged = merge_content(&validator, &old, content);
     let coverage = validate::coverage(&jd, &merged, &master);
     save(pool, id, &merged, &coverage, &[]).await?;
-    get(pool, id).await
+    get(pool, user, id).await
 }
 
 /// User confirms a statement: saved to the profile as a career_evidence note
 /// (single source of truth) and linked as the claim's evidence.
 pub async fn confirm_claim(
     pool: &PgPool,
+    user: Uuid,
     id: Uuid,
     claim_id: &str,
     note: Option<&str>,
 ) -> Result<ResumeVersion, StoreError> {
-    let r = row(pool, id).await?;
+    let r = row(pool, user, id).await?;
     editable(&r)?;
     let mut content: ResumeContent = parse(r.content.clone(), "content")?;
     let jd: JdProfile = parse(r.jd_analysis.clone(), "job analysis")?;
-    let master = profile::load(pool).await?;
+    let master = profile::load(pool, user).await?;
     let profile_id = master.profile.as_ref().map(|p| p.id).ok_or(StoreError::NoProfile)?;
     let claim = content.find_claim_mut(claim_id).ok_or(StoreError::NotFound("Statement"))?;
     if claim.text.trim().is_empty() {
@@ -645,11 +654,11 @@ pub async fn confirm_claim(
     let coverage = validate::coverage(&jd, &content, &master);
     save(&mut *tx, id, &content, &coverage, &[]).await?;
     tx.commit().await?;
-    get(pool, id).await
+    get(pool, user, id).await
 }
 
-pub async fn approve(pool: &PgPool, id: Uuid) -> Result<ResumeVersion, StoreError> {
-    let r = row(pool, id).await?;
+pub async fn approve(pool: &PgPool, user: Uuid, id: Uuid) -> Result<ResumeVersion, StoreError> {
+    let r = row(pool, user, id).await?;
     editable(&r)?;
     let content: ResumeContent = parse(r.content.clone(), "content")?;
     let blockers = validate::approval_blockers(&content);
@@ -685,12 +694,12 @@ pub async fn approve(pool: &PgPool, id: Uuid) -> Result<ResumeVersion, StoreErro
         ));
     }
     tx.commit().await?;
-    get(pool, id).await
+    get(pool, user, id).await
 }
 
 /// Editable copy of any finished version (same job, next version number).
-pub async fn duplicate(pool: &PgPool, id: Uuid) -> Result<ResumeVersion, StoreError> {
-    let r = row(pool, id).await?;
+pub async fn duplicate(pool: &PgPool, user: Uuid, id: Uuid) -> Result<ResumeVersion, StoreError> {
+    let r = row(pool, user, id).await?;
     if r.status == "generating" {
         return Err(StoreError::Busy);
     }
@@ -703,32 +712,34 @@ pub async fn duplicate(pool: &PgPool, id: Uuid) -> Result<ResumeVersion, StoreEr
     let new_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO resume_versions (job_id, job_title, job_company, version_number, parent_version_id,
                 source_import_id, profile_id, profile_snapshot, profile_hash, jd_analysis, story, content,
-                coverage, questions, warnings, model, status)
+                coverage, questions, warnings, model, status, user_id)
          SELECT job_id, job_title, job_company, $2, id, source_import_id, profile_id, profile_snapshot,
-                profile_hash, jd_analysis, story, content, coverage, questions, warnings, model, 'draft'
-         FROM resume_versions WHERE id = $1
+                profile_hash, jd_analysis, story, content, coverage, questions, warnings, model, 'draft', user_id
+         FROM resume_versions WHERE id = $1 AND user_id = $3
          RETURNING id",
     )
     .bind(id)
     .bind(number)
+    .bind(user)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    get(pool, new_id).await
+    get(pool, user, new_id).await
 }
 
 pub async fn regenerate_section(
     pool: &PgPool,
+    user: Uuid,
     id: Uuid,
     section: Section,
     record_id: Option<Uuid>,
 ) -> Result<ResumeVersion, StoreError> {
-    let r = row(pool, id).await?;
+    let r = row(pool, user, id).await?;
     editable(&r)?;
     let mut content: ResumeContent = parse(r.content.clone(), "content")?;
     let jd: JdProfile = parse(r.jd_analysis.clone(), "job analysis")?;
     let story: CareerStory = parse(r.story.clone(), "career story")?;
-    let master = profile::load(pool).await?;
+    let master = profile::load(pool, user).await?;
     if master.is_empty() {
         return Err(StoreError::NoProfile);
     }
@@ -743,12 +754,13 @@ pub async fn regenerate_section(
             return Err(StoreError::Invalid("record_id must be an experience or project in this resume.".into()));
         }
     }
-    let warnings = generate::regenerate(cfg.as_ref(), &master, &jd, &story, &mut content, section, record_id)
+    let call = crate::ai::CallContext { purpose: "resume", priority: 5, job_id: r.job_id, user_id: Some(user) };
+    let warnings = crate::ai::with_context(call, generate::regenerate(cfg.as_ref(), &master, &jd, &story, &mut content, section, record_id))
         .await
         .map_err(|e| StoreError::Ollama(e.message().to_string()))?;
     let coverage = validate::coverage(&jd, &content, &master);
     save(pool, id, &content, &coverage, &warnings).await?;
-    get(pool, id).await
+    get(pool, user, id).await
 }
 
 #[cfg(test)]

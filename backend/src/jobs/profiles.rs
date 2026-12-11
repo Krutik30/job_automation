@@ -537,31 +537,37 @@ impl fmt::Display for ProfileError {
 }
 
 /// Career skill names and project technologies (for `in_career_profile`).
-async fn career_skill_names(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+async fn career_skill_names(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar::<_, String>(
-        "SELECT name::text FROM skills
+        "SELECT s.name::text FROM skills s JOIN user_profiles u ON u.id = s.profile_id WHERE u.user_id = $1
          UNION
-         SELECT t FROM projects, unnest(technologies) AS t WHERE t IS NOT NULL",
+         SELECT t FROM projects p JOIN user_profiles u ON u.id = p.profile_id, unnest(p.technologies) AS t
+         WHERE u.user_id = $1 AND t IS NOT NULL",
     )
+    .bind(user_id)
     .fetch_all(pool)
     .await
 }
 
-pub async fn list(pool: &PgPool) -> Result<Vec<SearchProfile>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, ProfileRow>(&format!("{SELECT_PROFILES} ORDER BY LOWER(p.name)"))
+/// The user's own search profiles.
+pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<SearchProfile>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, ProfileRow>(&format!("{SELECT_PROFILES} WHERE p.user_id = $1 ORDER BY LOWER(p.name)"))
+        .bind(user_id)
         .fetch_all(pool)
         .await?;
-    let career = career_skill_names(pool).await?;
+    let career = career_skill_names(pool, user_id).await?;
     Ok(rows.into_iter().map(|r| to_view(r, &career)).collect())
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> Result<SearchProfile, ProfileError> {
-    let row = sqlx::query_as::<_, ProfileRow>(&format!("{SELECT_PROFILES} WHERE p.id = $1"))
+/// One profile of `user_id` (another user's id → NotFound, no IDOR).
+pub async fn get(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<SearchProfile, ProfileError> {
+    let row = sqlx::query_as::<_, ProfileRow>(&format!("{SELECT_PROFILES} WHERE p.id = $1 AND p.user_id = $2"))
         .bind(id)
+        .bind(user_id)
         .fetch_optional(pool)
         .await?
         .ok_or(ProfileError::NotFound)?;
-    let career = career_skill_names(pool).await?;
+    let career = career_skill_names(pool, user_id).await?;
     Ok(to_view(row, &career))
 }
 
@@ -598,7 +604,7 @@ macro_rules! bind_profile {
     };
 }
 
-pub async fn create(pool: &PgPool, input: ProfileInput) -> Result<SearchProfile, ProfileError> {
+pub async fn create(pool: &PgPool, user_id: Uuid, input: ProfileInput) -> Result<SearchProfile, ProfileError> {
     let p = input.clean().map_err(ProfileError::Invalid)?;
     let id = bind_profile!(
         sqlx::query_scalar::<_, Uuid>(
@@ -608,24 +614,25 @@ pub async fn create(pool: &PgPool, input: ProfileInput) -> Result<SearchProfile,
                 employment_types, experience_mode, min_experience_years, max_experience_years,
                 salary_min, salary_currency, preferred_companies, excluded_companies, enabled_sources,
                 max_results_per_source, max_age_days, auto_analyze, schedule_enabled,
-                schedule_interval_hours, next_run_at
+                schedule_interval_hours, next_run_at, user_id
              ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
                 $19, $20, $21, $22, $23, $24, $25, $26,
-                CASE WHEN $25 THEN NOW() + make_interval(hours => $26) ELSE NULL END
+                CASE WHEN $25 THEN NOW() + make_interval(hours => $26) ELSE NULL END, $27
              ) RETURNING id",
         ),
         p
     )
+    .bind(user_id)
     .fetch_one(pool)
     .await?;
-    get(pool, id).await
+    get(pool, user_id, id).await
 }
 
 /// Full replacement of the editable fields. The next scheduled run is kept
 /// when the schedule did not change, recomputed when it did, cleared when the
 /// schedule is turned off.
-pub async fn update(pool: &PgPool, id: Uuid, input: ProfileInput) -> Result<SearchProfile, ProfileError> {
+pub async fn update(pool: &PgPool, user_id: Uuid, id: Uuid, input: ProfileInput) -> Result<SearchProfile, ProfileError> {
     let p = input.clean().map_err(ProfileError::Invalid)?;
     let updated = bind_profile!(
         sqlx::query(
@@ -644,24 +651,26 @@ pub async fn update(pool: &PgPool, id: Uuid, input: ProfileInput) -> Result<Sear
                     ELSE NOW() + make_interval(hours => $26)
                 END,
                 schedule_enabled = $25, schedule_interval_hours = $26, updated_at = NOW()
-             WHERE id = $27",
+             WHERE id = $27 AND user_id = $28",
         ),
         p
     )
     .bind(id)
+    .bind(user_id)
     .execute(pool)
     .await?;
     if updated.rows_affected() == 0 {
         return Err(ProfileError::NotFound);
     }
-    get(pool, id).await
+    get(pool, user_id, id).await
 }
 
 /// Copy with a unique "(copy)" name. The copy's schedule is off so the two
 /// profiles do not both run on a timer by accident.
-pub async fn duplicate(pool: &PgPool, id: Uuid) -> Result<SearchProfile, ProfileError> {
-    let original = get(pool, id).await?;
-    let names: Vec<String> = sqlx::query_scalar::<_, String>("SELECT LOWER(name) FROM job_search_profiles")
+pub async fn duplicate(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<SearchProfile, ProfileError> {
+    let original = get(pool, user_id, id).await?;
+    let names: Vec<String> = sqlx::query_scalar::<_, String>("SELECT LOWER(name) FROM job_search_profiles WHERE user_id = $1")
+        .bind(user_id)
         .fetch_all(pool)
         .await?;
     let base: String = original.name.chars().take(85).collect();
@@ -674,14 +683,15 @@ pub async fn duplicate(pool: &PgPool, id: Uuid) -> Result<SearchProfile, Profile
     let mut input = original.to_input();
     input.name = name;
     input.schedule_enabled = false;
-    create(pool, input).await
+    create(pool, user_id, input).await
 }
 
 /// Delete a profile. Its run history is kept (with the profile name
 /// snapshot); its job links are removed. Jobs are never deleted.
-pub async fn delete(pool: &PgPool, id: Uuid) -> Result<(), ProfileError> {
-    let deleted = sqlx::query("DELETE FROM job_search_profiles WHERE id = $1")
+pub async fn delete(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<(), ProfileError> {
+    let deleted = sqlx::query("DELETE FROM job_search_profiles WHERE id = $1 AND user_id = $2")
         .bind(id)
+        .bind(user_id)
         .execute(pool)
         .await?;
     if deleted.rows_affected() == 0 {
@@ -712,8 +722,8 @@ pub struct CareerDefaults {
     pub location: Option<String>,
 }
 
-pub async fn career_defaults(pool: &PgPool) -> Result<CareerDefaults, sqlx::Error> {
-    let candidate = fit::load_candidate(pool).await?;
+pub async fn career_defaults(pool: &PgPool, user_id: Uuid) -> Result<CareerDefaults, sqlx::Error> {
+    let candidate = fit::load_candidate(pool, user_id).await?;
     let mut recent_titles: Vec<String> = Vec::new();
     for e in &candidate.experiences {
         let title = e.job_title.trim().to_string();
@@ -764,6 +774,12 @@ pub struct ProfileCriteria {
     pub preferred_companies: Vec<String>,
     pub skills: Vec<ProfileSkill>,
     pub domain_tags: Vec<String>,
+    /// Discovery "show all" mode (Milestone 3): only the title/keyword
+    /// relevance check rejects. Employment type, experience and salary
+    /// mismatches are recorded in `matched_terms.mismatches` and lower the
+    /// ranking instead of hiding the job. Absent in older snapshots = false.
+    #[serde(default)]
+    pub show_all: bool,
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -835,6 +851,11 @@ impl ProfileCriteria {
     /// Why the posting does not fit the profile, if it does not.
     pub fn reject_reason(&self, posting: &SourcePosting) -> Option<&'static str> {
         let job = &posting.job;
+        // Show-all: relevance and soft criteria are recorded in
+        // `matched_terms` (`relevant`, `mismatches`) for ranking only.
+        if self.show_all {
+            return None;
+        }
         if self.has_terms() {
             let text = PostingText::of(posting);
             let hit = self.titles.iter().any(|t| title_matches(&job.title, t))
@@ -844,20 +865,31 @@ impl ProfileCriteria {
                 return Some("profile titles / keywords");
             }
         }
+        if self.show_all {
+            return None;
+        }
+        self.soft_mismatches(posting).into_iter().next()
+    }
+
+    /// Profile preferences the posting does not meet (employment type,
+    /// experience, salary). Unknown values never count as a mismatch.
+    pub fn soft_mismatches(&self, posting: &SourcePosting) -> Vec<&'static str> {
+        let job = &posting.job;
+        let mut out = Vec::new();
         if !self.employment_types.is_empty() {
             if let Some(kind) = job.employment_type.as_deref().and_then(employment_kind) {
                 if !self.employment_types.iter().any(|t| t == kind) {
-                    return Some("employment type");
+                    out.push("employment type");
                 }
             }
         }
         if self.min_years.is_some() || self.max_years.is_some() {
             if let Some(required) = job.description.as_deref().and_then(analysis::required_years) {
                 if self.max_years.is_some_and(|max| required > max) {
-                    return Some("requires more experience");
+                    out.push("requires more experience");
                 }
                 if self.min_years.is_some_and(|min| required < min) {
-                    return Some("requires less experience");
+                    out.push("requires less experience");
                 }
             }
         }
@@ -865,10 +897,10 @@ impl ProfileCriteria {
             let top = job.salary_max.or(job.salary_min);
             let same_currency = job.salary_currency.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(currency));
             if top.is_some_and(|t| same_currency && t < min) {
-                return Some("salary below minimum");
+                out.push("salary below minimum");
             }
         }
-        None
+        out
     }
 
     /// Terms of this profile found in the posting (stored per job match).
@@ -894,7 +926,21 @@ impl ProfileCriteria {
                 !c.is_empty() && company.contains(&c)
             }),
             "required_years": job.description.as_deref().and_then(analysis::required_years),
+            "mismatches": self.soft_mismatches(posting),
+            "relevant": self.is_relevant(posting),
         })
+    }
+
+    /// The posting mentions at least one profile title, keyword or phrase
+    /// (always true for profiles without terms).
+    pub fn is_relevant(&self, posting: &SourcePosting) -> bool {
+        if !self.has_terms() {
+            return true;
+        }
+        let text = PostingText::of(posting);
+        self.titles.iter().any(|t| title_matches(&posting.job.title, t))
+            || self.include_keywords.iter().any(|k| text.keyword(k))
+            || self.exact_phrases.iter().any(|p| text.phrase(p))
     }
 }
 
@@ -950,6 +996,7 @@ pub fn build(profile: &SearchProfile, career_years: Option<f32>) -> (SearchPrefe
             .map(|s| ProfileSkill { name: s.name.clone(), category: s.category.clone(), classification: s.classification.clone() })
             .collect(),
         domain_tags: profile.domain_tags.clone(),
+        show_all: false,
     };
     (prefs, criteria)
 }
@@ -962,18 +1009,32 @@ pub fn build(profile: &SearchProfile, career_years: Option<f32>) -> (SearchPrefe
 /// [`search::execute_profile_search`].
 pub async fn start_run(
     pool: &PgPool,
+    user_id: Uuid,
     id: Uuid,
     trigger: &str,
 ) -> Result<(Uuid, SearchPreferences, ProfileCriteria), ProfileError> {
-    let profile = get(pool, id).await?;
+    start_run_with(pool, user_id, id, trigger, |_, _| {}).await
+}
+
+/// Like [`start_run`], letting the caller adjust the preferences/criteria
+/// before the run row is created (used by discovery cycles).
+pub async fn start_run_with(
+    pool: &PgPool,
+    user_id: Uuid,
+    id: Uuid,
+    trigger: &str,
+    adjust: impl FnOnce(&mut SearchPreferences, &mut ProfileCriteria),
+) -> Result<(Uuid, SearchPreferences, ProfileCriteria), ProfileError> {
+    let profile = get(pool, user_id, id).await?;
     let career_years = if profile.experience_mode == "profile" {
-        fit::load_candidate(pool).await?.total_years()
+        fit::load_candidate(pool, user_id).await?.total_years()
     } else {
         None
     };
-    let (prefs, criteria) = build(&profile, career_years);
+    let (mut prefs, mut criteria) = build(&profile, career_years);
+    adjust(&mut prefs, &mut criteria);
     let run_profile = RunProfile { id: profile.id, name: profile.name.clone(), criteria: json!(criteria) };
-    let run_id = search::begin_run(pool, trigger, &prefs, Some(&run_profile))
+    let run_id = search::begin_run(pool, user_id, trigger, &prefs, Some(&run_profile))
         .await
         .map_err(ProfileError::Start)?;
     sqlx::query("UPDATE job_search_profiles SET last_run_id = $2, last_run_at = NOW() WHERE id = $1")
@@ -994,6 +1055,14 @@ pub fn spawn_scheduler(pool: PgPool) {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
+            // Only the leader instance schedules (multi-instance safety).
+            if !crate::infrastructure::leader::is_leader() {
+                continue;
+            }
+            // Twice-daily discovery cycles share this loop (no second scheduler).
+            if let Err(error) = super::discovery::tick(&pool).await {
+                tracing::warn!(%error, "Discovery scheduler tick failed");
+            }
             if let Err(error) = run_due_profile(&pool).await {
                 tracing::warn!(%error, "Search profile scheduler tick failed");
             }
@@ -1002,14 +1071,15 @@ pub fn spawn_scheduler(pool: PgPool) {
 }
 
 async fn run_due_profile(pool: &PgPool) -> Result<(), sqlx::Error> {
-    let due = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM job_search_profiles
+    let due = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT id, user_id FROM job_search_profiles
          WHERE enabled AND schedule_enabled AND next_run_at IS NOT NULL AND next_run_at <= NOW()
+           AND user_id IS NOT NULL
          ORDER BY next_run_at LIMIT 1",
     )
     .fetch_optional(pool)
     .await?;
-    let Some(id) = due else { return Ok(()) };
+    let Some((id, owner)) = due else { return Ok(()) };
 
     let reschedule = || {
         sqlx::query(
@@ -1021,7 +1091,7 @@ async fn run_due_profile(pool: &PgPool) -> Result<(), sqlx::Error> {
         .execute(pool)
     };
 
-    match start_run(pool, id, "scheduled").await {
+    match start_run(pool, owner, id, "scheduled").await {
         Ok((run_id, prefs, criteria)) => {
             reschedule().await?;
             tracing::info!(profile = %criteria.profile_name, %run_id, "Scheduled profile search started");
@@ -1091,7 +1161,7 @@ mod tests {
         assert_eq!(p.name, "Backend Engineer");
         assert_eq!(p.job_titles, vec!["Backend Engineer"]);
         assert_eq!(p.skills[0].classification, "demonstrated");
-        assert_eq!(p.enabled_sources.len(), 3);
+        assert_eq!(p.enabled_sources.len(), sources::FEED_SOURCES.len());
 
         let mut no_terms = input();
         no_terms.job_titles.clear();
@@ -1175,6 +1245,24 @@ mod tests {
         assert_eq!(pay.reject_reason(&low), Some("salary below minimum"));
         low.job.salary_currency = Some("USD".into());
         assert_eq!(pay.reject_reason(&low), None, "different currency is not compared");
+    }
+
+    #[test]
+    fn show_all_keeps_soft_mismatches_but_records_them() {
+        let mut c = criteria();
+        c.max_years = Some(4.0);
+        c.employment_types = vec!["full_time".into()];
+        c.show_all = true;
+        let mut senior = posting("Backend Engineer", "Requirements:\n- 8+ years of professional experience");
+        senior.job.employment_type = Some("Contract".into());
+        assert_eq!(c.reject_reason(&senior), None, "soft criteria never hide a job in show-all mode");
+        let terms = c.matched_terms(&senior);
+        let mismatches: Vec<&str> = terms["mismatches"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(mismatches, vec!["employment type", "requires more experience"]);
+        // Milestone 4: unrelated postings are kept too, flagged as not relevant.
+        let unrelated = posting("Designer", "Figma");
+        assert_eq!(c.reject_reason(&unrelated), None);
+        assert_eq!(c.matched_terms(&unrelated)["relevant"], serde_json::json!(false));
     }
 
     #[test]

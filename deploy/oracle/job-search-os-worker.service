@@ -1,0 +1,24 @@
+# /etc/systemd/system/job-search-os-worker.service — optional Oracle AI worker
+# (runs next to Ollama on the VM; talks to the backend over the API only).
+[Unit]
+Description=Personal Job Search OS AI worker (Oracle)
+After=network-online.target ollama.service job-search-os.service
+Wants=network-online.target
+
+[Service]
+User=jsos
+Group=jsos
+WorkingDirectory=/opt/job-search-os
+Environment=WORKER_ENV_FILE=/etc/job-search-os/worker.env
+ExecStart=/opt/job-search-os/ai_worker
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=45
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -181,9 +181,18 @@ impl SourceContext {
     /// GET a JSON document, retrying rate limits, server errors and network
     /// failures with exponential backoff.
     pub async fn get_json(&self, url: &str) -> Result<Value, SourceError> {
+        self.request_json(url, None).await
+    }
+
+    /// POST a JSON body and parse a JSON response (same retry rules).
+    pub async fn post_json(&self, url: &str, body: &Value) -> Result<Value, SourceError> {
+        self.request_json(url, Some(body)).await
+    }
+
+    async fn request_json(&self, url: &str, body: Option<&Value>) -> Result<Value, SourceError> {
         let mut attempt: u32 = 0;
         loop {
-            let (error, retry_after) = match self.try_get_json(url).await {
+            let (error, retry_after) = match self.try_json(url, body).await {
                 Ok(value) => return Ok(value),
                 Err(failure) => failure,
             };
@@ -199,8 +208,9 @@ impl SourceContext {
                 .retry_base_delay
                 .saturating_mul(2u32.saturating_pow(attempt));
             let delay = retry_after.unwrap_or(backoff).min(self.max_retry_delay);
+            // Only the host is logged: some providers put API keys in the URL.
             tracing::warn!(
-                url,
+                host = %host_of(url),
                 attempt = attempt + 1,
                 delay_ms = delay.as_millis() as u64,
                 error = %error,
@@ -211,16 +221,19 @@ impl SourceContext {
         }
     }
 
-    async fn try_get_json(&self, url: &str) -> Result<Value, (SourceError, Option<Duration>)> {
-        let response = self
-            .client
-            .get(url)
+    async fn try_json(&self, url: &str, body: Option<&Value>) -> Result<Value, (SourceError, Option<Duration>)> {
+        let request = match body {
+            Some(body) => self.client.post(url).json(body),
+            None => self.client.get(url),
+        };
+        let response = request
             .header(ACCEPT, "application/json")
             .send()
             .await
             .map_err(|e| {
+                // `without_url`: never echo URLs that may contain API keys.
                 (
-                    SourceError::new(SourceErrorKind::Network, format!("Request to job source failed: {e}")),
+                    SourceError::new(SourceErrorKind::Network, format!("Request to job source failed: {}", e.without_url())),
                     None,
                 )
             })?;
@@ -235,7 +248,7 @@ impl SourceContext {
             }
             let bytes = response.bytes().await.map_err(|e| {
                 (
-                    SourceError::new(SourceErrorKind::Network, format!("Could not read job source response: {e}")),
+                    SourceError::new(SourceErrorKind::Network, format!("Could not read job source response: {}", e.without_url())),
                     None,
                 )
             })?;
@@ -274,6 +287,13 @@ impl SourceContext {
         };
         Err((error.with_status(code), retry_after))
     }
+}
+
+/// Scheme and host of a URL, for logs (drops paths and query strings that
+/// may carry credentials).
+pub fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?']).next().unwrap_or("")
 }
 
 /// Parse `Retry-After` in delta-seconds form. HTTP-date form falls back to

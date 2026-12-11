@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::{
     api::sources::source_error,
+    auth::CurrentUser,
     errors::app_error::AppError,
     jobs::{
         self, Job, JobInput, catalog,
@@ -27,6 +28,18 @@ use crate::{
 };
 
 fn db_error(error: sqlx::Error) -> AppError { AppError::internal(error) }
+
+/// IDOR guard (Milestone 5.1): the job must belong to the caller. Another
+/// user's job answers exactly like a missing one (404).
+async fn owns_job(state: &AppState, user: &CurrentUser, id: Uuid) -> Result<(), AppError> {
+    let owned = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE id = $1 AND user_id = $2)")
+        .bind(id)
+        .bind(user.id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(db_error)?;
+    if owned { Ok(()) } else { Err(AppError::not_found("Job not found")) }
+}
 
 const JOB_COLUMNS: &str = "id, company, title, location, work_arrangement, employment_type,
     salary_text, salary_min, salary_max, salary_currency, source, source_job_id, job_url,
@@ -43,6 +56,24 @@ pub struct ListJobsQuery {
     /// Inbox view: new | recent | reposted | possibly_expired | expired |
     /// high_fit | needs_analysis | analysis_failed | shortlisted | rejected.
     pub view: Option<String>,
+    /// newest (default, backward compatible) | match | posted | discovered | company.
+    /// `match` ranks strong → good → stretch → weak → not scored, then freshness.
+    pub sort: Option<String>,
+    /// 1 | 3 | 7 | 14 | 30: posted within N days (jobs whose source gives
+    /// no posting date use their discovery date instead; flagged in the UI).
+    pub posted_within_days: Option<i32>,
+}
+
+/// Fixed ORDER BY clauses (only these constants are interpolated).
+fn sort_sql(sort: Option<&str>) -> Result<&'static str, AppError> {
+    Ok(match sort.map(str::trim).unwrap_or("newest") {
+        "" | "newest" => "x.created_at DESC",
+        "match" => "x.match_tier ASC, x.fit_score DESC NULLS LAST, COALESCE(x.posted_at, x.first_seen_at::date) DESC, x.first_seen_at DESC",
+        "posted" => "x.posted_at DESC NULLS LAST, x.first_seen_at DESC",
+        "discovered" => "x.first_seen_at DESC",
+        "company" => "LOWER(x.company) ASC, LOWER(x.title) ASC",
+        _ => return Err(AppError::bad_request("Invalid sort. Use newest, match, posted, discovered or company")),
+    })
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -140,24 +171,26 @@ async fn record_event(
 
 /// Save a manually entered job. Manual jobs are never merged with or
 /// overwritten by discovered postings.
-async fn insert_clean_job(state: &AppState, input: JobInput) -> Result<Option<Job>, AppError> {
+async fn insert_clean_job(state: &AppState, user: &CurrentUser, input: JobInput) -> Result<Option<Job>, AppError> {
     let clean = input.clean().map_err(AppError::bad_request)?;
 
     // Prefer exact URL identity. Fingerprint is a fallback for manually entered
     // records without a URL; it is not used to collapse distinct URLs.
     let duplicate_exists = if let Some(url) = &clean.url_normalized {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM jobs WHERE url_normalized = $1)",
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE url_normalized = $1 AND user_id = $2)",
         )
         .bind(url)
+        .bind(user.id)
         .fetch_one(&state.db)
         .await
         .map_err(db_error)?
     } else {
         sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM jobs WHERE fingerprint = $1 AND job_url IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE fingerprint = $1 AND job_url IS NULL AND user_id = $2)",
         )
         .bind(&clean.fingerprint)
+        .bind(user.id)
         .fetch_one(&state.db)
         .await
         .map_err(db_error)?
@@ -168,8 +201,8 @@ async fn insert_clean_job(state: &AppState, input: JobInput) -> Result<Option<Jo
         "INSERT INTO jobs (
             company, title, location, work_arrangement, employment_type, salary_text,
             salary_min, salary_max, salary_currency, source, source_job_id, job_url,
-            url_normalized, fingerprint, description, notes, posted_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+            url_normalized, fingerprint, description, notes, posted_at, user_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
          ON CONFLICT DO NOTHING
          RETURNING {JOB_COLUMNS}"
     ))
@@ -190,6 +223,7 @@ async fn insert_clean_job(state: &AppState, input: JobInput) -> Result<Option<Jo
     .bind(&clean.description)
     .bind(&clean.notes)
     .bind(clean.posted_at)
+    .bind(user.id)
     .fetch_optional(&state.db)
     .await
     .map_err(db_error)?;
@@ -204,6 +238,7 @@ async fn insert_clean_job(state: &AppState, input: JobInput) -> Result<Option<Jo
 /// `search_profile_id` and `view`.
 pub async fn list_jobs(
     State(state): State<AppState>,
+    user: CurrentUser,
     Query(params): Query<ListJobsQuery>,
 ) -> Result<Json<Vec<jobs::JobListItem>>, AppError> {
     if let Some(status) = params.status.as_deref()
@@ -217,6 +252,10 @@ pub async fn list_jobs(
             AppError::bad_request(format!("Invalid view. Use one of: all, {}", freshness::VIEWS.join(", ")))
         })?,
     };
+    let order_sql = sort_sql(params.sort.as_deref())?;
+    if params.posted_within_days.is_some_and(|d| ![1, 3, 7, 14, 30].contains(&d)) {
+        return Err(AppError::bad_request("posted_within_days must be 1, 3, 7, 14 or 30"));
+    }
     let limit = params.limit.unwrap_or(50).clamp(1, 500);
     let offset = params.offset.unwrap_or(0).max(0);
     let search = params.search.as_deref().unwrap_or("").trim();
@@ -244,9 +283,18 @@ pub async fn list_jobs(
                 {state} AS freshness, {reason} AS freshness_reason,
                 j.first_seen_at, j.last_seen_at, j.last_verified_at, j.reposted_at, j.lifecycle_override,
                 (SELECT COUNT(*) FROM job_source_links l WHERE l.job_id = j.id) AS source_count,
-                a.fit_analysis ->> 'confidence' AS fit_confidence
+                a.fit_analysis ->> 'confidence' AS fit_confidence,
+                -- Milestone 3: card fields and ranking tier.
+                j.salary_min, j.salary_max, j.salary_currency, j.expires_at,
+                (a.jd_analysis -> 'experience' ->> 'min_years')::float8 AS experience_min,
+                (a.jd_analysis -> 'experience' ->> 'max_years')::float8 AS experience_max,
+                a.jd_analysis -> 'required_skills' AS required_skills,
+                (SELECT array_agg(p.name ORDER BY p.name) FROM job_search_profile_matches m
+                 JOIN job_search_profiles p ON p.id = m.profile_id WHERE m.job_id = j.id) AS profile_names,
+                CASE a.fit_label WHEN 'strong_fit' THEN 1 WHEN 'good_fit' THEN 2 WHEN 'stretch' THEN 3
+                                 WHEN 'weak_fit' THEN 4 ELSE 5 END AS match_tier
             FROM jobs j LEFT JOIN job_analyses a ON a.job_id = j.id
-            WHERE ($1::text IS NULL OR j.status = $1)
+            WHERE j.user_id = $7 AND ($1::text IS NULL OR j.status = $1)
               AND ($2 = '' OR j.company ILIKE '%' || $2 || '%'
                    OR j.title ILIKE '%' || $2 || '%' OR COALESCE(j.location,'') ILIKE '%' || $2 || '%')
               AND ($5::uuid IS NULL OR EXISTS (
@@ -254,7 +302,9 @@ pub async fn list_jobs(
                    WHERE m.job_id = j.id AND m.profile_id = $5))
          ) x
          WHERE {view_sql}
-         ORDER BY x.created_at DESC LIMIT $3 OFFSET $4",
+           AND ($6::int IS NULL OR x.posted_at >= CURRENT_DATE - $6::int
+                OR (x.posted_at IS NULL AND x.first_seen_at >= NOW() - make_interval(days => $6::int)))
+         ORDER BY {order_sql} LIMIT $3 OFFSET $4",
         state = freshness::STATE_SQL,
         reason = freshness::REASON_SQL,
     );
@@ -264,6 +314,8 @@ pub async fn list_jobs(
         .bind(limit)
         .bind(offset)
         .bind(params.search_profile_id)
+        .bind(params.posted_within_days)
+        .bind(user.id)
         .fetch_all(&state.db)
         .await
         .map_err(db_error)?;
@@ -272,16 +324,18 @@ pub async fn list_jobs(
 
 pub async fn create_job(
     State(state): State<AppState>,
+    user: CurrentUser,
     Json(input): Json<JobInput>,
 ) -> Result<(StatusCode, Json<Job>), AppError> {
-    let job = insert_clean_job(&state, input).await?
+    let job = insert_clean_job(&state, &user, input).await?
         .ok_or_else(|| AppError::conflict("This job appears to have already been saved"))?;
     Ok((StatusCode::CREATED, Json(job)))
 }
 
-async fn fetch_job(state: &AppState, id: Uuid) -> Result<Job, AppError> {
-    sqlx::query_as::<_, Job>(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = $1"))
+async fn fetch_job(state: &AppState, user: &CurrentUser, id: Uuid) -> Result<Job, AppError> {
+    sqlx::query_as::<_, Job>(&format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = $1 AND user_id = $2"))
         .bind(id)
+        .bind(user.id)
         .fetch_optional(&state.db)
         .await
         .map_err(db_error)?
@@ -289,19 +343,19 @@ async fn fetch_job(state: &AppState, id: Uuid) -> Result<Job, AppError> {
 }
 
 pub async fn get_job(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>,
 ) -> Result<Json<Job>, AppError> {
-    Ok(Json(fetch_job(&state, id).await?))
+    Ok(Json(fetch_job(&state, &user, id).await?))
 }
 
 pub async fn update_job(
-    State(state): State<AppState>, Path(id): Path<Uuid>, Json(input): Json<UpdateJobRequest>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>, Json(input): Json<UpdateJobRequest>,
 ) -> Result<Json<Job>, AppError> {
     if let Some(status) = input.status.as_deref() {
         if !jobs::JOB_STATUSES.contains(&status) { return Err(AppError::bad_request("Invalid job status")); }
     }
     let clean = input.job.clean().map_err(AppError::bad_request)?;
-    let previous = fetch_job(&state, id).await?;
+    let previous = fetch_job(&state, &user, id).await?;
     let status = input.status.unwrap_or_else(|| previous.status.clone());
     let job = sqlx::query_as::<_, Job>(&format!(
         "UPDATE jobs SET company=$2, title=$3, location=$4, work_arrangement=$5,
@@ -311,7 +365,7 @@ pub async fn update_job(
             posted_at=$18, status=$19, decision_notes=COALESCE($20, decision_notes),
             reviewed_at=CASE WHEN $19 IN ('reviewed','shortlisted','rejected') THEN NOW() ELSE reviewed_at END,
             updated_at=NOW()
-         WHERE id=$1
+         WHERE id=$1 AND user_id=$21
          RETURNING {JOB_COLUMNS}"
     ))
     .bind(id).bind(&clean.company).bind(&clean.title).bind(&clean.location)
@@ -319,7 +373,7 @@ pub async fn update_job(
     .bind(clean.salary_min).bind(clean.salary_max).bind(&clean.salary_currency)
     .bind(&clean.source).bind(&clean.source_job_id).bind(&clean.job_url)
     .bind(&clean.url_normalized).bind(&clean.fingerprint).bind(&clean.description)
-    .bind(&clean.notes).bind(clean.posted_at).bind(&status).bind(input.decision_notes)
+    .bind(&clean.notes).bind(clean.posted_at).bind(&status).bind(input.decision_notes).bind(user.id)
     .fetch_one(&state.db).await.map_err(db_error)?;
     if previous.status != job.status {
         record_event(&state, id, "status_changed", Some(&previous.status), Some(&job.status), job.decision_notes.as_deref()).await?;
@@ -361,10 +415,10 @@ pub fn validate_patch(request: &PatchJobRequest) -> Result<(), String> {
 /// `PATCH /api/v1/jobs/{id}` — quick triage (status, notes) without sending
 /// the whole job. `PUT` stays the full-replacement edit.
 pub async fn patch_job(
-    State(state): State<AppState>, Path(id): Path<Uuid>, Json(request): Json<PatchJobRequest>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>, Json(request): Json<PatchJobRequest>,
 ) -> Result<Json<Job>, AppError> {
     validate_patch(&request).map_err(AppError::bad_request)?;
-    let previous = fetch_job(&state, id).await?;
+    let previous = fetch_job(&state, &user, id).await?;
     let job = sqlx::query_as::<_, Job>(&format!(
         "UPDATE jobs SET
             status = COALESCE($2, status),
@@ -372,18 +426,30 @@ pub async fn patch_job(
             notes = CASE WHEN $4::text IS NULL THEN notes ELSE NULLIF(BTRIM($4), '') END,
             reviewed_at = CASE WHEN $2 IN ('reviewed','shortlisted','rejected') THEN NOW() ELSE reviewed_at END,
             updated_at = NOW()
-         WHERE id = $1
+         WHERE id = $1 AND user_id = $5
          RETURNING {JOB_COLUMNS}"
     ))
     .bind(id)
     .bind(&request.status)
     .bind(&request.decision_notes)
     .bind(&request.notes)
+    .bind(user.id)
     .fetch_one(&state.db)
     .await
     .map_err(db_error)?;
     if previous.status != job.status {
         record_event(&state, id, "status_changed", Some(&previous.status), Some(&job.status), job.decision_notes.as_deref()).await?;
+        // Interested (saved/shortlisted) → prepare the application in the
+        // background (analysis + tailored resume draft). Never submits.
+        if job.status == "shortlisted" && crate::auth::auto_prepare_for(&state.db, user.id).await {
+            let pool = state.db.clone();
+            let owner = user.id;
+            tokio::spawn(async move {
+                if let Err(error) = crate::applications::prepare(&pool, owner, id, "interest").await {
+                    tracing::warn!(job_id = %id, error = %error.detail(), "Automatic application preparation failed");
+                }
+            });
+        }
     } else if request.notes.is_some() || request.decision_notes.is_some() {
         record_event(&state, id, "notes_updated", Some(&job.status), Some(&job.status), Some("Notes updated")).await?;
     }
@@ -391,9 +457,9 @@ pub async fn patch_job(
 }
 
 pub async fn delete_job(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    let result = sqlx::query("DELETE FROM jobs WHERE id=$1").bind(id).execute(&state.db).await.map_err(db_error)?;
+    let result = sqlx::query("DELETE FROM jobs WHERE id=$1 AND user_id=$2").bind(id).bind(user.id).execute(&state.db).await.map_err(db_error)?;
     if result.rows_affected() == 0 { return Err(AppError::not_found("Job not found")); }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -409,7 +475,7 @@ pub async fn extract_job(
 /// Ashby). The fetch is a full listing of the board, so saved postings of
 /// that board that are absent get a missed check (freshness).
 pub async fn import_board(
-    State(state): State<AppState>, Json(request): Json<ImportBoardRequest>,
+    State(state): State<AppState>, user: CurrentUser, Json(request): Json<ImportBoardRequest>,
 ) -> Result<Json<ImportBoardResponse>, AppError> {
     let source = Some(request.source.as_str()).filter(|s| !s.trim().is_empty());
     let (adapter, board) = sources::resolve_board(source, &request.board).map_err(source_error)?;
@@ -458,22 +524,27 @@ pub async fn import_board(
             rejected += 1;
             continue;
         };
-        match search::upsert_posting(&state.db, posting, &clean, false).await.map_err(db_error)? {
+        let saved = search::upsert_posting(&state.db, user.id, posting, &clean, false).await.map_err(db_error)?;
+        if let Some(job_id) = saved.job_id() {
+            search::record_expiry(&state.db, job_id, posting).await;
+        }
+        match saved {
             Upsert::Inserted(id) => imported_ids.push(id),
             Upsert::Updated(_) => updated += 1,
             Upsert::Unchanged(_) => unchanged += 1,
             Upsert::Duplicate(_) => duplicates += 1,
         }
     }
-    search::touch_seen(&state.db, &source_id, &not_selected).await.map_err(db_error)?;
-    let missing_from_board = search::record_board_check(&state.db, &source_id, &board, &present)
+    search::touch_seen(&state.db, user.id, &source_id, &not_selected).await.map_err(db_error)?;
+    let missing_from_board = search::record_board_check(&state.db, user.id, &source_id, &board, &present)
         .await
         .map_err(db_error)?;
 
     let jobs = sqlx::query_as::<_, Job>(&format!(
-        "SELECT {JOB_COLUMNS} FROM jobs WHERE id = ANY($1) ORDER BY created_at DESC"
+        "SELECT {JOB_COLUMNS} FROM jobs WHERE id = ANY($1) AND user_id = $2 ORDER BY created_at DESC"
     ))
     .bind(&imported_ids)
+    .bind(user.id)
     .fetch_all(&state.db)
     .await
     .map_err(db_error)?;
@@ -508,8 +579,9 @@ async fn status_or_404(state: &AppState, id: Uuid) -> Result<AnalysisStatusView,
 /// immediately with its status. Never waits for the model. Calling it while
 /// the job is queued or being analyzed does not start a second analysis.
 pub async fn analyze_job(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<AnalysisStatusView>), AppError> {
+    owns_job(&state, &user, id).await?;
     let previous = intelligence::request_analysis(&state.db, id)
         .await
         .map_err(db_error)?
@@ -522,8 +594,9 @@ pub async fn analyze_job(
 
 /// `GET /api/v1/jobs/{id}/analysis/status` — lifecycle state for polling.
 pub async fn analysis_status(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>,
 ) -> Result<Json<AnalysisStatusView>, AppError> {
+    owns_job(&state, &user, id).await?;
     Ok(Json(status_or_404(&state, id).await?))
 }
 
@@ -531,8 +604,8 @@ pub async fn analysis_status(
 pub struct RetryFailedResponse { pub queued: u64 }
 
 /// `POST /api/v1/jobs/analysis/retry-failed` — queue every failed analysis.
-pub async fn retry_failed(State(state): State<AppState>) -> Result<(StatusCode, Json<RetryFailedResponse>), AppError> {
-    let queued = intelligence::retry_failed(&state.db).await.map_err(db_error)?;
+pub async fn retry_failed(State(state): State<AppState>, user: CurrentUser) -> Result<(StatusCode, Json<RetryFailedResponse>), AppError> {
+    let queued = intelligence::retry_failed(&state.db, user.id).await.map_err(db_error)?;
     if queued > 0 {
         search::spawn_analysis(state.db.clone(), None).await;
     }
@@ -575,8 +648,9 @@ async fn load_analysis(state: &AppState, id: Uuid) -> Result<Option<AnalysisResp
 
 /// `GET /api/v1/jobs/{id}/analysis` — the stored analysis (`404` when none).
 pub async fn get_analysis(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>,
 ) -> Result<Json<AnalysisResponse>, AppError> {
+    owns_job(&state, &user, id).await?;
     load_analysis(&state, id)
         .await?
         .map(Json)
@@ -591,11 +665,9 @@ async fn load_events(state: &AppState, id: Uuid) -> Result<Vec<JobEvent>, AppErr
 }
 
 pub async fn list_events(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<JobEvent>>, AppError> {
-    let exists = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE id=$1)")
-        .bind(id).fetch_one(&state.db).await.map_err(db_error)?;
-    if !exists { return Err(AppError::not_found("Job not found")); }
+    owns_job(&state, &user, id).await?;
     Ok(Json(load_events(&state, id).await?))
 }
 
@@ -653,7 +725,7 @@ pub struct LifecycleRequest {
 
 /// `PUT /api/v1/jobs/{id}/lifecycle` — manual freshness correction.
 pub async fn update_lifecycle(
-    State(state): State<AppState>, Path(id): Path<Uuid>, Json(request): Json<LifecycleRequest>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>, Json(request): Json<LifecycleRequest>,
 ) -> Result<Json<FreshnessView>, AppError> {
     let value = request.state.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
     if let Some(v) = &value {
@@ -665,10 +737,11 @@ pub async fn update_lifecycle(
         }
     }
     let note = jobs::clean_opt(request.note).map(|n| n.chars().take(500).collect::<String>());
-    let result = sqlx::query("UPDATE jobs SET lifecycle_override = $2, lifecycle_note = $3, updated_at = NOW() WHERE id = $1")
+    let result = sqlx::query("UPDATE jobs SET lifecycle_override = $2, lifecycle_note = $3, updated_at = NOW() WHERE id = $1 AND user_id = $4")
         .bind(id)
         .bind(&value)
         .bind(if value.is_some() { note.clone() } else { None })
+        .bind(user.id)
         .execute(&state.db)
         .await
         .map_err(db_error)?;
@@ -743,9 +816,9 @@ pub struct WorkspaceResponse {
 /// `GET /api/v1/jobs/{id}/workspace` — everything about one canonical job
 /// in one response (no data is copied; all from existing tables).
 pub async fn get_workspace(
-    State(state): State<AppState>, Path(id): Path<Uuid>,
+    State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>,
 ) -> Result<Json<WorkspaceResponse>, AppError> {
-    let job = fetch_job(&state, id).await?;
+    let job = fetch_job(&state, &user, id).await?;
     let freshness = load_freshness(&state, id).await?;
     let analysis_status = status_or_404(&state, id).await?;
     let analysis = load_analysis(&state, id).await?;
@@ -772,7 +845,7 @@ pub async fn get_workspace(
                 CASE WHEN o.id = j.repost_of THEN 'repost_of'
                      WHEN o.repost_of = j.id THEN 'reposted_as'
                      ELSE 'possible_duplicate' END AS relation
-         FROM jobs j JOIN jobs o ON o.id <> j.id
+         FROM jobs j JOIN jobs o ON o.id <> j.id AND o.user_id = j.user_id
               AND (o.id = j.repost_of OR o.repost_of = j.id OR o.fingerprint = j.fingerprint)
          WHERE j.id = $1
          ORDER BY o.first_seen_at DESC
@@ -802,5 +875,13 @@ mod tests {
         // Empty notes are allowed: they clear the field.
         assert!(validate_patch(&patch(None, Some(""))).is_ok());
         assert!(validate_patch(&patch(None, Some(&"x".repeat(MAX_NOTES_CHARS + 1)))).is_err());
+    }
+
+    #[test]
+    fn sort_is_whitelisted() {
+        // AppError has no Debug impl, so compare through `ok()`.
+        assert_eq!(sort_sql(None).ok(), Some("x.created_at DESC"));
+        assert!(sort_sql(Some("match")).ok().is_some_and(|s| s.starts_with("x.match_tier")));
+        assert!(sort_sql(Some("company; DROP TABLE jobs")).is_err());
     }
 }

@@ -63,8 +63,14 @@ interface Props {
   onChangeStatus: (status: JobStatus) => void
   onJobUpdated: (job: Job) => void
   onOpenResumeStudio?: () => void
+  /** Milestone 4: start/open the application package for this job. */
+  onPrepareApplication?: () => void
+  preparing?: boolean
   onDelete: () => void
   onClose: () => void
+  /** overlay (default): modal side sheet / full screen on phones.
+   *  panel: docked in the Discover page's right column. */
+  variant?: 'overlay' | 'panel'
 }
 
 export default function JobWorkspace(props: Props) {
@@ -95,19 +101,26 @@ export default function JobWorkspace(props: Props) {
 
   // Escape closes the workspace (keyboard / desktop).
   useEffect(() => {
+    if (props.variant === 'panel') return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, props.variant])
 
   const shown = ws?.job.id === job.id ? ws : null
   const fit = (analysis ?? shown?.analysis)?.fit_analysis
   const jd = (analysis ?? shown?.analysis)?.jd_analysis
   const apply = job.apply_url || job.job_url
 
-  return (
-    <div className="ws-overlay" onClick={onClose}>
-      <section className="ws" role="dialog" aria-modal="true" aria-labelledby="ws-title" onClick={(e) => e.stopPropagation()}>
+  const panel = props.variant === 'panel'
+  const body = (
+      <section
+        className={`ws ${panel ? 'ws-docked' : ''}`}
+        role={panel ? 'region' : 'dialog'}
+        aria-modal={panel ? undefined : true}
+        aria-labelledby="ws-title"
+        onClick={(e) => e.stopPropagation()}
+      >
         <header className="ws-head">
           <button className="ws-close" aria-label="Close job" onClick={onClose}>
             ×
@@ -163,15 +176,20 @@ export default function JobWorkspace(props: Props) {
             {STATUSES.map((s) => <option key={s} value={s}>{readable(s)}</option>)}
           </select>
           <button className="ws-btn ws-shortlist" onClick={() => props.onChangeStatus(job.status === 'shortlisted' ? 'reviewed' : 'shortlisted')}>
-            {job.status === 'shortlisted' ? '★ Shortlisted' : '☆ Shortlist'}
+            {job.status === 'shortlisted' ? '★ Interested' : '☆ Interested'}
           </button>
           <button className="ws-btn ws-reject" disabled={job.status === 'rejected'} onClick={() => props.onChangeStatus('rejected')}>Reject</button>
-          <button className="jobs-primary" onClick={props.onAnalyze} disabled={analyzing}>{analyzing ? props.analyzeLabel : 'Analyze fit'}</button>
+          <button className="jobs-secondary" onClick={props.onAnalyze} disabled={analyzing}>{analyzing ? props.analyzeLabel : 'Analyze fit'}</button>
+          {props.onPrepareApplication && (
+            <button className="jobs-primary" onClick={props.onPrepareApplication} disabled={props.preparing}>
+              {props.preparing ? 'Preparing…' : 'Prepare application'}
+            </button>
+          )}
           {apply && <a className="jobs-apply" href={apply} target="_blank" rel="noreferrer">Apply ↗</a>}
         </footer>
       </section>
-    </div>
   )
+  return panel ? body : <div className="ws-overlay" onClick={onClose}>{body}</div>
 }
 
 function Overview({ job, ws, fit, reload, onJobUpdated, onDelete, onOpenResumeStudio }: Props & { ws: Workspace | null; fit?: FitAnalysis; reload: () => Promise<void> }) {

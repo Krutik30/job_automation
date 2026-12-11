@@ -12,10 +12,12 @@
 //! content hash). Malformed records are reported as [`RejectedRecord`]s
 //! instead of failing the whole board.
 
+pub mod adzuna;
 pub mod ashby;
 pub mod greenhouse;
 pub mod http;
 pub mod jobicy;
+pub mod jooble;
 pub mod lever;
 pub mod recruitee;
 pub mod remoteok;
@@ -37,7 +39,25 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const SUPPORTED_SOURCES: &[&str] = &[greenhouse::ID, lever::ID, ashby::ID, recruitee::ID, workable::ID];
 
 /// Free public aggregator feeds (keyword search, no board needed).
-pub const FEED_SOURCES: &[&str] = &[remotive::ID, jobicy::ID, remoteok::ID];
+pub const FEED_SOURCES: &[&str] = &[remotive::ID, jobicy::ID, remoteok::ID, adzuna::ID, jooble::ID];
+
+/// Environment variables a feed needs (names only; empty = no credentials).
+pub fn feed_credentials(id: &str) -> &'static [&'static str] {
+    match id {
+        adzuna::ID => adzuna::CREDENTIALS,
+        jooble::ID => jooble::CREDENTIALS,
+        _ => &[],
+    }
+}
+
+/// A feed can be queried now (credentials present when required).
+pub fn feed_ready(id: &str) -> bool {
+    match id {
+        adzuna::ID => adzuna::configured(),
+        jooble::ID => jooble::configured(),
+        _ => FEED_SOURCES.contains(&id),
+    }
+}
 
 /// Human-readable source name, used for attribution in the UI.
 pub fn source_name(id: &str) -> &'static str {
@@ -45,6 +65,8 @@ pub fn source_name(id: &str) -> &'static str {
         remotive::ID => remotive::NAME,
         jobicy::ID => jobicy::NAME,
         remoteok::ID => remoteok::NAME,
+        adzuna::ID => adzuna::NAME,
+        jooble::ID => jooble::NAME,
         greenhouse::ID => "Greenhouse",
         lever::ID => "Lever",
         ashby::ID => "Ashby",
@@ -61,6 +83,8 @@ pub struct FeedQuery {
     pub keywords: Vec<String>,
     /// Requested number of results (sources clamp to their own limits).
     pub limit: usize,
+    /// Location for sources that require one (Jooble); India-wide when None.
+    pub location: Option<String>,
 }
 
 impl FeedQuery {
@@ -83,6 +107,8 @@ pub async fn fetch_feed(
         remotive::ID => remotive::fetch(ctx, query).await,
         jobicy::ID => jobicy::fetch(ctx, query).await,
         remoteok::ID => remoteok::fetch(ctx, query).await,
+        adzuna::ID => adzuna::fetch(ctx, query).await,
+        jooble::ID => jooble::fetch(ctx, query).await,
         other => Err(SourceError::unsupported(format!(
             "Unsupported feed '{other}'. Supported: {}",
             FEED_SOURCES.join(", ")
@@ -854,9 +880,9 @@ mod tests {
         assert_eq!(encode_query("c++ dev"), "c%2B%2B%20dev");
         assert_eq!(strings_of(Some(&serde_json::json!("x"))), vec!["x"]);
         assert_eq!(strings_of(Some(&serde_json::json!(["a", 1, " b "]))), vec!["a", "b"]);
-        let q = FeedQuery { keywords: vec!["rust".into()], limit: 10 };
+        let q = FeedQuery { keywords: vec!["rust".into()], limit: 10, ..Default::default() };
         assert_eq!(q.single_keyword().as_deref(), Some("rust"));
-        let q = FeedQuery { keywords: vec!["rust".into(), "go".into()], limit: 10 };
+        let q = FeedQuery { keywords: vec!["rust".into(), "go".into()], limit: 10, ..Default::default() };
         assert_eq!(q.single_keyword(), None);
         assert_eq!(source_name("remoteok"), "Remote OK");
     }

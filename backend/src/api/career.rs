@@ -7,12 +7,14 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{errors::app_error::AppError, state::AppState};
+use crate::{auth::CurrentUser, errors::app_error::AppError, state::AppState};
 
-async fn get_profile_id(pool: &PgPool) -> Result<Uuid, AppError> {
+/// The caller's own career profile: every career query is scoped to it.
+async fn get_profile_id(pool: &PgPool, user: Uuid) -> Result<Uuid, AppError> {
     sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM user_profiles ORDER BY created_at LIMIT 1",
+        "SELECT id FROM user_profiles WHERE user_id = $1",
     )
+    .bind(user)
     .fetch_optional(pool)
     .await
     .map_err(AppError::internal)?
@@ -84,10 +86,11 @@ fn validate_input(
 
 async fn list_records(
     pool: &PgPool,
+    user: Uuid,
     table: &str,
     order_by: &str,
 ) -> Result<Vec<Value>, AppError> {
-    let profile_id = get_profile_id(pool).await?;
+    let profile_id = get_profile_id(pool, user).await?;
 
     let sql = format!(
         "SELECT to_jsonb(t)::text FROM {table} t
@@ -108,12 +111,13 @@ async fn list_records(
 
 async fn create_record(
     pool: &PgPool,
+    user: Uuid,
     table: &str,
     columns: &[&str],
     required: &[&str],
     mut input: Value,
 ) -> Result<Value, AppError> {
-    let profile_id = get_profile_id(pool).await?;
+    let profile_id = get_profile_id(pool, user).await?;
     let json = validate_input(&mut input, columns, required, table)?;
 
     let column_list = columns.join(", ");
@@ -142,13 +146,14 @@ async fn create_record(
 
 async fn update_record(
     pool: &PgPool,
+    user: Uuid,
     table: &str,
     columns: &[&str],
     required: &[&str],
     id: Uuid,
     mut input: Value,
 ) -> Result<Value, AppError> {
-    let profile_id = get_profile_id(pool).await?;
+    let profile_id = get_profile_id(pool, user).await?;
     let json = validate_input(&mut input, columns, required, table)?;
 
     let assignments = columns
@@ -179,10 +184,11 @@ async fn update_record(
 
 async fn delete_record(
     pool: &PgPool,
+    user: Uuid,
     table: &str,
     id: Uuid,
 ) -> Result<(), AppError> {
-    let profile_id = get_profile_id(pool).await?;
+    let profile_id = get_profile_id(pool, user).await?;
 
     let sql = format!(
         "DELETE FROM {table} WHERE id = $1 AND profile_id = $2"
@@ -211,17 +217,20 @@ macro_rules! resource_handlers {
     ) => {
         pub async fn $list(
             State(state): State<AppState>,
+            user: CurrentUser,
         ) -> Result<Json<Vec<Value>>, AppError> {
-            let records = list_records(&state.db, $table, $order).await?;
+            let records = list_records(&state.db, user.id, $table, $order).await?;
             Ok(Json(records))
         }
 
         pub async fn $create(
             State(state): State<AppState>,
+            user: CurrentUser,
             Json(input): Json<Value>,
         ) -> Result<Json<Value>, AppError> {
             let record = create_record(
                 &state.db,
+                user.id,
                 $table,
                 &[$($column),+],
                 &[$($required),+],
@@ -233,11 +242,13 @@ macro_rules! resource_handlers {
 
         pub async fn $update(
             State(state): State<AppState>,
+            user: CurrentUser,
             Path(id): Path<Uuid>,
             Json(input): Json<Value>,
         ) -> Result<Json<Value>, AppError> {
             let record = update_record(
                 &state.db,
+                user.id,
                 $table,
                 &[$($column),+],
                 &[$($required),+],
@@ -250,9 +261,10 @@ macro_rules! resource_handlers {
 
         pub async fn $delete(
             State(state): State<AppState>,
+            user: CurrentUser,
             Path(id): Path<Uuid>,
         ) -> Result<Json<Value>, AppError> {
-            delete_record(&state.db, $table, id).await?;
+            delete_record(&state.db, user.id, $table, id).await?;
             Ok(Json(serde_json::json!({
                 "message": "Record deleted successfully"
             })))

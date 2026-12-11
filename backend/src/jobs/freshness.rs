@@ -46,6 +46,7 @@ pub const HIGH_FIT_SCORE: i16 = 75;
 pub const STATE_SQL: &str = "(CASE
     WHEN j.lifecycle_override IS NOT NULL THEN j.lifecycle_override
     WHEN j.source_closed_at IS NOT NULL THEN 'closed'
+    WHEN j.expires_at IS NOT NULL AND j.expires_at < NOW() THEN 'expired'
     WHEN j.missed_checks >= 3 THEN 'expired'
     WHEN j.missed_checks >= 1 THEN 'possibly_expired'
     WHEN j.reposted_at IS NOT NULL AND j.reposted_at > NOW() - INTERVAL '30 days' THEN 'reposted'
@@ -60,6 +61,7 @@ pub const STATE_SQL: &str = "(CASE
 pub const REASON_SQL: &str = "(CASE
     WHEN j.lifecycle_override IS NOT NULL THEN 'Set manually' || COALESCE(': ' || j.lifecycle_note, '')
     WHEN j.source_closed_at IS NOT NULL THEN 'The source reported this posting as closed'
+    WHEN j.expires_at IS NOT NULL AND j.expires_at < NOW() THEN 'Closing date ' || TO_CHAR(j.expires_at, 'YYYY-MM-DD') || ' (from the source) has passed'
     WHEN j.missed_checks >= 3 THEN 'Not on the company job board in the last ' || j.missed_checks || ' successful checks (inferred)'
     WHEN j.missed_checks >= 1 THEN 'Not on the company job board in the last ' || j.missed_checks || ' successful check(s)'
     WHEN j.reposted_at IS NOT NULL AND j.reposted_at > NOW() - INTERVAL '30 days' THEN 'Reposted by the source on ' || TO_CHAR(j.reposted_at, 'YYYY-MM-DD')

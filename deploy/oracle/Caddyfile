@@ -1,0 +1,16 @@
+# Reverse proxy with automatic HTTPS (Let's Encrypt). Replace the domain.
+# Only ports 80/443 are public; the backend listens on 127.0.0.1:3000,
+# PostgreSQL and Ollama stay on localhost.
+api.your-domain.example {
+    encode gzip
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Request-Id {http.request.uuid}
+    }
+    # Resume imports are up to 12 MB.
+    request_body {
+        max_size 13MB
+    }
+    log {
+        output file /var/log/caddy/job-search-os.log
+    }
+}

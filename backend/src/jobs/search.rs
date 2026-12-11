@@ -89,13 +89,16 @@ impl Default for SearchPreferences {
 const PREF_COLUMNS: &str = "keywords, locations, work_modes, excluded_keywords, excluded_companies, \
      enabled_sources, max_results_per_source, max_age_days, auto_analyze, updated_at";
 
-pub async fn load_preferences(pool: &PgPool) -> Result<SearchPreferences, sqlx::Error> {
-    sqlx::query("INSERT INTO job_search_preferences (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
+/// The user's quick-search preferences (created on first use).
+pub async fn load_preferences(pool: &PgPool, user_id: Uuid) -> Result<SearchPreferences, sqlx::Error> {
+    sqlx::query("INSERT INTO job_search_preferences (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
+        .bind(user_id)
         .execute(pool)
         .await?;
     sqlx::query_as::<_, SearchPreferences>(&format!(
-        "SELECT {PREF_COLUMNS} FROM job_search_preferences WHERE id = 1"
+        "SELECT {PREF_COLUMNS} FROM job_search_preferences WHERE user_id = $1"
     ))
+    .bind(user_id)
     .fetch_one(pool)
     .await
 }
@@ -165,9 +168,10 @@ fn clean_list(list: Option<Vec<String>>, lowercase: bool) -> Option<Vec<String>>
 
 pub async fn update_preferences(
     pool: &PgPool,
+    user_id: Uuid,
     update: PreferencesUpdate,
 ) -> Result<SearchPreferences, sqlx::Error> {
-    load_preferences(pool).await?;
+    load_preferences(pool, user_id).await?;
     sqlx::query_as::<_, SearchPreferences>(&format!(
         "UPDATE job_search_preferences SET
             keywords = COALESCE($1, keywords),
@@ -180,7 +184,7 @@ pub async fn update_preferences(
             max_age_days = COALESCE($8, max_age_days),
             auto_analyze = COALESCE($9, auto_analyze),
             updated_at = NOW()
-         WHERE id = 1
+         WHERE user_id = $10
          RETURNING {PREF_COLUMNS}"
     ))
     .bind(clean_list(update.keywords, false))
@@ -192,16 +196,18 @@ pub async fn update_preferences(
     .bind(update.max_results_per_source)
     .bind(update.max_age_days)
     .bind(update.auto_analyze)
+    .bind(user_id)
     .fetch_one(pool)
     .await
 }
 
-/// Enabled feed ids in the configured order, without unknown ids or repeats.
+/// Enabled feed ids in the configured order, without unknown ids, repeats or
+/// feeds whose credentials are missing (e.g. Adzuna/Jooble without keys).
 pub fn enabled_feed_sources(prefs: &SearchPreferences) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for source in &prefs.enabled_sources {
         let id = source.trim().to_ascii_lowercase();
-        if sources::FEED_SOURCES.contains(&id.as_str()) && !out.contains(&id) {
+        if sources::FEED_SOURCES.contains(&id.as_str()) && sources::feed_ready(&id) && !out.contains(&id) {
             out.push(id);
         }
     }
@@ -269,6 +275,8 @@ impl SourceResult {
 #[derive(Debug, Clone, FromRow)]
 struct RunRow {
     id: Uuid,
+    /// Owner (Milestone 5.1).
+    user_id: Option<Uuid>,
     status: String,
     trigger: String,
     started_at: DateTime<Utc>,
@@ -296,7 +304,7 @@ struct RunRow {
 const RUN_COLUMNS: &str = "id, status, \"trigger\", started_at, completed_at, discovered, matched, \
      inserted, updated, unchanged, duplicates, skipped, failed, rejected, queued_for_analysis, \
      analyzed, analysis_failed, analysis_state, analysis_message, source_results, error, \
-     profile_id, profile_name";
+     profile_id, profile_name, user_id";
 
 #[derive(Debug, Serialize)]
 pub struct SourceFailure {
@@ -391,47 +399,57 @@ fn view_from(row: RunRow, awaiting: i64) -> SearchRunView {
     }
 }
 
-async fn awaiting_analysis(pool: &PgPool) -> Result<i64, sqlx::Error> {
+/// The user's jobs waiting for analysis.
+async fn awaiting_analysis(pool: &PgPool, user_id: Option<Uuid>) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM jobs WHERE analysis_status IN ('pending', 'running')",
+        "SELECT COUNT(*) FROM jobs WHERE analysis_status IN ('pending', 'running') AND user_id IS NOT DISTINCT FROM $1",
     )
+    .bind(user_id)
     .fetch_one(pool)
     .await
 }
 
-pub async fn run_view(pool: &PgPool, id: Uuid) -> Result<Option<SearchRunView>, sqlx::Error> {
+/// One run. `owner = Some(user)` restricts it to that user's runs (API);
+/// `None` is for internal callers that already know the run.
+pub async fn run_view(pool: &PgPool, id: Uuid, owner: Option<Uuid>) -> Result<Option<SearchRunView>, sqlx::Error> {
     let row = sqlx::query_as::<_, RunRow>(&format!(
-        "SELECT {RUN_COLUMNS} FROM job_search_runs WHERE id = $1"
+        "SELECT {RUN_COLUMNS} FROM job_search_runs WHERE id = $1 AND ($2::uuid IS NULL OR user_id = $2)"
     ))
     .bind(id)
+    .bind(owner)
     .fetch_optional(pool)
     .await?;
     match row {
-        Some(row) => Ok(Some(view_from(row, awaiting_analysis(pool).await?))),
+        Some(row) => {
+            let awaiting = awaiting_analysis(pool, row.user_id).await?;
+            Ok(Some(view_from(row, awaiting)))
+        }
         None => Ok(None),
     }
 }
 
-pub async fn list_run_views(pool: &PgPool, limit: i64) -> Result<Vec<SearchRunView>, sqlx::Error> {
-    list_run_views_for(pool, limit, None).await
+pub async fn list_run_views(pool: &PgPool, user_id: Uuid, limit: i64) -> Result<Vec<SearchRunView>, sqlx::Error> {
+    list_run_views_for(pool, user_id, limit, None).await
 }
 
 /// Recent runs, optionally only those of one search profile.
 pub async fn list_run_views_for(
     pool: &PgPool,
+    user_id: Uuid,
     limit: i64,
     profile_id: Option<Uuid>,
 ) -> Result<Vec<SearchRunView>, sqlx::Error> {
     let rows = sqlx::query_as::<_, RunRow>(&format!(
         "SELECT {RUN_COLUMNS} FROM job_search_runs
-         WHERE ($2::uuid IS NULL OR profile_id = $2)
+         WHERE user_id = $3 AND ($2::uuid IS NULL OR profile_id = $2)
          ORDER BY started_at DESC LIMIT $1"
     ))
     .bind(limit.clamp(1, 100))
     .bind(profile_id)
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
-    let awaiting = awaiting_analysis(pool).await?;
+    let awaiting = awaiting_analysis(pool, Some(user_id)).await?;
     Ok(rows.into_iter().map(|row| view_from(row, awaiting)).collect())
 }
 
@@ -461,16 +479,18 @@ pub struct RunProfile {
 /// may run at a time (`uq_job_search_runs_running`).
 pub async fn start_search(
     pool: &PgPool,
+    user_id: Uuid,
     trigger: &str,
 ) -> Result<(Uuid, SearchPreferences), StartError> {
-    let prefs = load_preferences(pool).await?;
-    let id = begin_run(pool, trigger, &prefs, None).await?;
+    let prefs = load_preferences(pool, user_id).await?;
+    let id = begin_run(pool, user_id, trigger, &prefs, None).await?;
     Ok((id, prefs))
 }
 
 /// Create a run row for `prefs` (quick search or a search profile).
 pub async fn begin_run(
     pool: &PgPool,
+    user_id: Uuid,
     trigger: &str,
     prefs: &SearchPreferences,
     profile: Option<&RunProfile>,
@@ -494,14 +514,15 @@ pub async fn begin_run(
 
     let initial: Vec<SourceResult> = enabled.iter().map(|s| SourceResult::new(s)).collect();
     let inserted = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO job_search_runs (status, \"trigger\", source_results, profile_id, profile_name, criteria)
-         VALUES ('running', $1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO job_search_runs (status, \"trigger\", source_results, profile_id, profile_name, criteria, user_id)
+         VALUES ('running', $1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(trigger)
     .bind(json!(initial))
     .bind(profile.map(|p| p.id))
     .bind(profile.map(|p| p.name.clone()))
     .bind(profile.map(|p| p.criteria.clone()))
+    .bind(user_id)
     .fetch_one(pool)
     .await;
 
@@ -509,9 +530,10 @@ pub async fn begin_run(
         Ok(id) => Ok(id),
         Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {
             let running = sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM job_search_runs WHERE status = 'running'
+                "SELECT id FROM job_search_runs WHERE status = 'running' AND user_id = $1
                  ORDER BY started_at DESC LIMIT 1",
             )
+            .bind(user_id)
             .fetch_optional(pool)
             .await?;
             match running {
@@ -599,7 +621,7 @@ pub struct FetchedSource {
 }
 
 fn supports_search(source: &str) -> bool {
-    source == remotive::ID || source == jobicy::ID
+    [remotive::ID, jobicy::ID, sources::adzuna::ID, sources::jooble::ID].contains(&source)
 }
 
 fn merge_fetch(target: &mut BoardFetch, other: BoardFetch) {
@@ -613,6 +635,12 @@ fn merge_fetch(target: &mut BoardFetch, other: BoardFetch) {
     target.rejected.extend(other.rejected);
     target.skipped.extend(other.skipped);
     target.warnings.extend(other.warnings);
+}
+
+/// Location sent to sources that take one: the first configured location
+/// (India-wide default happens in the adapter).
+fn feed_location(prefs: &SearchPreferences) -> Option<String> {
+    prefs.locations.iter().map(|l| l.trim()).find(|l| !l.is_empty()).map(str::to_string)
 }
 
 async fn fetch_source(
@@ -633,7 +661,7 @@ async fn fetch_source(
                 tokio::time::sleep(KEYWORD_REQUEST_DELAY).await;
             }
             requests += 1;
-            let query = FeedQuery { keywords: vec![keyword.clone()], limit };
+            let query = FeedQuery { keywords: vec![keyword.clone()], limit, location: feed_location(prefs) };
             match sources::fetch_feed(ctx, source, &query).await {
                 Ok(fetch) => {
                     merged = Some(match merged.take() {
@@ -662,7 +690,7 @@ async fn fetch_source(
         };
     }
 
-    let query = FeedQuery { keywords, limit };
+    let query = FeedQuery { keywords, limit, location: feed_location(prefs) };
     let fetch = sources::fetch_feed(ctx, source, &query).await?;
     Ok(SourceFetch { fetch, requests: 1, server_filtered: false })
 }
@@ -746,6 +774,12 @@ pub struct Filter<'a> {
 }
 
 impl Filter<'_> {
+    /// Discovery cycles: only explicit exclusions, location scope and age
+    /// filter; relevance is used for ranking only.
+    pub fn show_all(&self) -> bool {
+        self.criteria.is_some_and(|c| c.show_all)
+    }
+
     /// Why a posting does not match the preferences, if it does not.
     pub fn reject_reason(&self, posting: &SourcePosting) -> Option<&'static str> {
         let job = &posting.job;
@@ -778,7 +812,8 @@ impl Filter<'_> {
         if !location_allowed(job.location.as_deref(), &self.prefs.locations) {
             return Some("location");
         }
-        if !self.keywords.is_empty() {
+        // Show-all discovery (Milestone 4): keywords only rank, never exclude.
+        if !self.keywords.is_empty() && !self.show_all() {
             let tags: Vec<String> = sources::strings_of(posting.metadata.get("tags"))
                 .into_iter()
                 .map(|t| t.to_lowercase())
@@ -888,6 +923,7 @@ fn source_metadata(posting: &SourcePosting) -> Value {
 /// Record (or refresh) where a canonical job was seen.
 async fn upsert_link(
     pool: &PgPool,
+    user_id: Uuid,
     job_id: Uuid,
     posting: &SourcePosting,
     clean: &CleanJob,
@@ -897,9 +933,9 @@ async fn upsert_link(
         return Ok(());
     }
     sqlx::query(
-        "INSERT INTO job_source_links (job_id, source, source_job_id, job_url, apply_url, posted_at, match_reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (source, source_job_id) WHERE source_job_id IS NOT NULL DO UPDATE SET
+        "INSERT INTO job_source_links (job_id, source, source_job_id, job_url, apply_url, posted_at, match_reason, user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (user_id, source, source_job_id) WHERE source_job_id IS NOT NULL DO UPDATE SET
             last_seen_at = NOW(),
             job_url = COALESCE(EXCLUDED.job_url, job_source_links.job_url),
             apply_url = COALESCE(EXCLUDED.apply_url, job_source_links.apply_url),
@@ -912,6 +948,7 @@ async fn upsert_link(
     .bind(&posting.apply_url)
     .bind(clean.posted_at)
     .bind(reason)
+    .bind(user_id)
     .execute(pool)
     .await?;
     Ok(())
@@ -931,6 +968,7 @@ struct DuplicateCandidate {
 
 async fn insert_job(
     pool: &PgPool,
+    user_id: Uuid,
     posting: &SourcePosting,
     clean: &CleanJob,
     metadata: &Value,
@@ -948,10 +986,10 @@ async fn insert_job(
             salary_min, salary_max, salary_currency, source, source_job_id, job_url,
             url_normalized, fingerprint, description, posted_at, apply_url, source_metadata,
             content_hash, last_seen_at, last_verified_at, analysis_status, analysis_requested_at,
-            analysis_trigger, repost_of, reposted_at
+            analysis_trigger, repost_of, reposted_at, user_id
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,NOW(),NOW(),$20,$21,$22,$23,
-                   CASE WHEN $23::uuid IS NULL THEN NULL ELSE NOW() END)
-         ON CONFLICT (source, source_job_id) WHERE source_job_id IS NOT NULL DO NOTHING
+                   CASE WHEN $23::uuid IS NULL THEN NULL ELSE NOW() END, $24)
+         ON CONFLICT (user_id, source, source_job_id) WHERE source_job_id IS NOT NULL DO NOTHING
          RETURNING id",
     )
     .bind(&clean.company)
@@ -977,6 +1015,7 @@ async fn insert_job(
     .bind(requested_at)
     .bind(trigger)
     .bind(repost_of)
+    .bind(user_id)
     .fetch_optional(pool)
     .await
 }
@@ -993,8 +1032,11 @@ async fn insert_job(
 ///    including manual edits, is kept); a same-source copy with a new id and
 ///    near-identical content is saved as a new job marked as a repost of the
 ///    old one; anything uncertain is saved as a separate job.
+/// All lookups and writes are scoped to `user_id`: two users discovering
+/// the same posting get separate job rows (Milestone 5.1).
 pub async fn upsert_posting(
     pool: &PgPool,
+    user_id: Uuid,
     posting: &SourcePosting,
     clean: &CleanJob,
     auto_analyze: bool,
@@ -1004,15 +1046,16 @@ pub async fn upsert_posting(
 
     // --- 1. This exact posting is a canonical job ----------------------------
     let existing = sqlx::query_as::<_, (Uuid, Option<String>, Option<NaiveDate>, String)>(
-        "SELECT id, content_hash, posted_at, description FROM jobs WHERE source = $1 AND source_job_id = $2",
+        "SELECT id, content_hash, posted_at, description FROM jobs WHERE source = $1 AND source_job_id = $2 AND user_id = $3",
     )
     .bind(&clean.source)
     .bind(&clean.source_job_id)
+    .bind(user_id)
     .fetch_optional(pool)
     .await?;
 
     if let Some((id, hash, old_posted, old_description)) = existing {
-        upsert_link(pool, id, posting, clean, "origin").await?;
+        upsert_link(pool, user_id, id, posting, clean, "origin").await?;
         if hash.as_deref() == Some(posting.content_hash.as_str()) {
             sqlx::query(
                 "UPDATE jobs SET last_seen_at = NOW(), last_verified_at = NOW(), missed_checks = 0 WHERE id = $1",
@@ -1096,14 +1139,15 @@ pub async fn upsert_posting(
     // --- 2. Already linked to a canonical job as a duplicate ------------------
     if clean.source_job_id.is_some() {
         let linked = sqlx::query_scalar::<_, Uuid>(
-            "SELECT job_id FROM job_source_links WHERE source = $1 AND source_job_id = $2",
+            "SELECT job_id FROM job_source_links WHERE source = $1 AND source_job_id = $2 AND user_id = $3",
         )
         .bind(&clean.source)
         .bind(&clean.source_job_id)
+        .bind(user_id)
         .fetch_optional(pool)
         .await?;
         if let Some(job_id) = linked {
-            upsert_link(pool, job_id, posting, clean, "same_url").await?;
+            upsert_link(pool, user_id, job_id, posting, clean, "same_url").await?;
             sqlx::query("UPDATE jobs SET last_seen_at = NOW() WHERE id = $1")
                 .bind(job_id)
                 .execute(pool)
@@ -1116,12 +1160,13 @@ pub async fn upsert_posting(
     let candidates = sqlx::query_as::<_, DuplicateCandidate>(
         "SELECT id, source, source_job_id, fingerprint, url_normalized, location, description
          FROM jobs
-         WHERE ($1::text IS NOT NULL AND url_normalized = $1) OR fingerprint = $2
+         WHERE user_id = $3 AND (($1::text IS NOT NULL AND url_normalized = $1) OR fingerprint = $2)
          ORDER BY created_at
          LIMIT 20",
     )
     .bind(&clean.url_normalized)
     .bind(&clean.fingerprint)
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
     let incoming = dedup::Posting {
@@ -1152,16 +1197,16 @@ pub async fn upsert_posting(
         Some((old, dedup::Match::SameContent))
             if old.source == clean.source && old.source_job_id != clean.source_job_id =>
         {
-            let Some(id) = insert_job(pool, posting, clean, &metadata, auto_analyze, Some(old.id)).await? else {
+            let Some(id) = insert_job(pool, user_id, posting, clean, &metadata, auto_analyze, Some(old.id)).await? else {
                 return Ok(Upsert::Unchanged(None));
             };
-            upsert_link(pool, id, posting, clean, "origin").await?;
+            upsert_link(pool, user_id, id, posting, clean, "origin").await?;
             record_event(pool, id, "reposted", &format!("Reposted on {name} under a new id; earlier posting kept as history")).await?;
             record_event(pool, old.id, "reposted", &format!("A newer copy of this posting appeared on {name}")).await?;
             Ok(Upsert::Inserted(id))
         }
         Some((existing, kind)) => {
-            upsert_link(pool, existing.id, posting, clean, kind.reason()).await?;
+            upsert_link(pool, user_id, existing.id, posting, clean, kind.reason()).await?;
             // Never touch manually entered jobs; fill an empty description only.
             let fill = existing.source != "manual"
                 && existing.description.trim().is_empty()
@@ -1183,9 +1228,9 @@ pub async fn upsert_posting(
             record_event(pool, existing.id, "source_linked", &format!("Also listed on {name} ({reason})")).await?;
             Ok(Upsert::Duplicate(existing.id))
         }
-        None => match insert_job(pool, posting, clean, &metadata, auto_analyze, None).await? {
+        None => match insert_job(pool, user_id, posting, clean, &metadata, auto_analyze, None).await? {
             Some(id) => {
-                upsert_link(pool, id, posting, clean, "origin").await?;
+                upsert_link(pool, user_id, id, posting, clean, "origin").await?;
                 record_event(pool, id, "created", &format!("Discovered via {name}")).await?;
                 Ok(Upsert::Inserted(id))
             }
@@ -1197,16 +1242,17 @@ pub async fn upsert_posting(
 
 /// Mark postings seen without changing them (board imports that filtered a
 /// posting out still prove it is listed).
-pub async fn touch_seen(pool: &PgPool, source: &str, source_job_ids: &[String]) -> Result<(), sqlx::Error> {
+pub async fn touch_seen(pool: &PgPool, user_id: Uuid, source: &str, source_job_ids: &[String]) -> Result<(), sqlx::Error> {
     if source_job_ids.is_empty() {
         return Ok(());
     }
     sqlx::query(
         "UPDATE jobs SET last_seen_at = NOW(), last_verified_at = NOW(), missed_checks = 0
-         WHERE source = $1 AND source_job_id = ANY($2)",
+         WHERE source = $1 AND source_job_id = ANY($2) AND user_id = $3",
     )
     .bind(source)
     .bind(source_job_ids)
+    .bind(user_id)
     .execute(pool)
     .await?;
     Ok(())
@@ -1217,13 +1263,14 @@ pub async fn touch_seen(pool: &PgPool, source: &str, source_job_ids: &[String]) 
 /// expired, 3+ = expired, inferred). Returns how many jobs were missing.
 pub async fn record_board_check(
     pool: &PgPool,
+    user_id: Uuid,
     source: &str,
     board: &str,
     present_source_ids: &[String],
 ) -> Result<u64, sqlx::Error> {
     let missing = sqlx::query_as::<_, (Uuid, i32)>(
         "UPDATE jobs SET missed_checks = missed_checks + 1
-         WHERE source = $1 AND source_metadata->>'board' = $2
+         WHERE source = $1 AND source_metadata->>'board' = $2 AND user_id = $4
            AND source_job_id IS NOT NULL AND NOT (source_job_id = ANY($3))
            AND source_closed_at IS NULL
          RETURNING id, missed_checks",
@@ -1231,6 +1278,7 @@ pub async fn record_board_check(
     .bind(source)
     .bind(board)
     .bind(present_source_ids)
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
     let name = sources::source_name(source);
@@ -1247,6 +1295,31 @@ pub async fn record_board_check(
     Ok(missing.len() as u64)
 }
 
+/// Store a source-published closing date (`metadata.expires_at`, RFC 3339 or
+/// `YYYY-MM-DD`). Never inferred; adapters set it only when the source
+/// provides one. Failures are logged, never fatal.
+pub async fn record_expiry(pool: &PgPool, job_id: Uuid, posting: &SourcePosting) {
+    let Some(raw) = posting.metadata.get("expires_at").and_then(Value::as_str) else { return };
+    let parsed = DateTime::parse_from_rfc3339(raw.trim())
+        .map(|d| d.with_timezone(&Utc))
+        .ok()
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(raw.get(..10)?, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(23, 59, 59))
+                .map(|d| d.and_utc())
+        });
+    let Some(expires) = parsed else { return };
+    if let Err(error) = sqlx::query("UPDATE jobs SET expires_at = $2 WHERE id = $1 AND expires_at IS DISTINCT FROM $2")
+        .bind(job_id)
+        .bind(expires)
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(%job_id, %error, "Could not store the source closing date");
+    }
+}
+
 fn error_kind_name(kind: SourceErrorKind) -> Option<String> {
     serde_json::to_value(kind)
         .ok()
@@ -1259,6 +1332,12 @@ async fn run_search(
     prefs: &SearchPreferences,
     criteria: Option<&ProfileCriteria>,
 ) -> Result<(), sqlx::Error> {
+    // Every job this run saves belongs to the run's owner.
+    let user_id = sqlx::query_scalar::<_, Option<Uuid>>("SELECT user_id FROM job_search_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(pool)
+        .await?
+        .ok_or_else(|| sqlx::Error::Protocol("search run has no owner".into()))?;
     let disabled = super::catalog::disabled(pool).await?;
     let mut active = prefs.clone();
     active.enabled_sources.retain(|s| !disabled.contains(&s.trim().to_ascii_lowercase()));
@@ -1305,7 +1384,7 @@ async fn run_search(
         let filter = Filter { prefs, keywords: local_keywords, cutoff, criteria };
 
         for posting in sf.fetch.postings {
-            if filter.reject_reason(&posting).is_some() || sr.matched >= limit {
+            if filter.reject_reason(&posting).is_some() || (sr.matched >= limit && !filter.show_all()) {
                 sr.skipped += 1;
                 continue;
             }
@@ -1321,7 +1400,10 @@ async fn run_search(
             // Cross-source copies (also within this run) are detected
             // conservatively in `upsert_posting`; a matching title alone is
             // not enough to merge.
-            let saved = upsert_posting(pool, &posting, &clean, prefs.auto_analyze).await;
+            let saved = upsert_posting(pool, user_id, &posting, &clean, prefs.auto_analyze).await;
+            if let Some(job_id) = saved.as_ref().ok().and_then(Upsert::job_id) {
+                record_expiry(pool, job_id, &posting).await;
+            }
             if let (Some(criteria), Some(job_id)) = (criteria, saved.as_ref().ok().and_then(Upsert::job_id)) {
                 let terms = criteria.matched_terms(&posting);
                 if let Err(error) = record_profile_match(pool, job_id, run_id, criteria, &terms).await {
@@ -1543,6 +1625,7 @@ mod tests {
         failed.status = "failed".into();
         failed.error = Some("HTTP 503".into());
         let row = RunRow {
+            user_id: None,
             id: Uuid::nil(),
             profile_id: None,
             profile_name: None,

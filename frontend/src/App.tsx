@@ -1,512 +1,187 @@
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type ChangeEvent,
-  type FormEvent,
-} from 'react'
-import {
-  getProfile,
-  createProfile,
-  updateProfile,
-} from './api/client'
-import type {
-  UserProfile,
-  ProfileInput,
-  ProfileRequest,
-} from './types/profile'
+import { useEffect, useState } from 'react'
 import './App.css'
-import CareerData from './components/CareerData'
-import Jobs from './components/Jobs'
+import './styles/theme.css'
+import type { Job } from './api/jobs'
 import ResumeStudio from './components/ResumeStudio'
-import SourceManagement from './components/SourceManagement'
+import AuthScreens from './components/AuthScreens'
+import { ACTIVE_BACKEND, BACKENDS, UNAUTHORIZED_EVENT } from './api/config'
+import { logout, me, type User } from './api/auth'
+import Account from './pages/Account'
+import AdminUsers from './pages/AdminUsers'
+import Operations from './pages/Operations'
+import { href, navigate, useRoute, type Route } from './lib/router'
+import Applications from './pages/Applications'
+import CareerProfile from './pages/CareerProfile'
+import Discover from './pages/Discover'
+import Home from './pages/Home'
+import Insights from './pages/Insights'
+import InterviewStudio from './pages/InterviewStudio'
+import SavedJobs from './pages/SavedJobs'
 import { useOnline } from './pwa'
 
-/** Navigation shared by the desktop sidebar, the mobile menu and the
- *  mobile bottom bar. Planned entries are placeholders for later milestones. */
-const NAV: Array<{ href: string; label: string; short?: string; group: string; planned?: string }> = [
-  { href: '#dashboard', label: 'Dashboard', group: 'WORKSPACE', planned: 'Milestone 6' },
-  { href: '#profile', label: 'My Profile', short: 'Profile', group: 'WORKSPACE' },
-  { href: '#jobs', label: 'Job Inbox', short: 'Inbox', group: 'WORKSPACE' },
-  { href: '#search-profiles', label: 'Search Profiles', group: 'WORKSPACE' },
-  { href: '#sources', label: 'Sources', short: 'Sources', group: 'WORKSPACE' },
-  { href: '#applications', label: 'Applications', group: 'WORKSPACE', planned: 'Milestones 3–4' },
-  { href: '#resume', label: 'Resume Studio', short: 'Resume', group: 'CAREER TOOLS' },
-  { href: '#interviews', label: 'Interview Preparation', group: 'CAREER TOOLS', planned: 'Milestone 5' },
+/** Product navigation. Source management is intentionally absent: sources
+ *  are managed automatically by the backend (see docs/automated-discovery.md). */
+const NAV: Array<{ route: Route; label: string; icon: string; group: 'search' | 'career' | 'system'; admin?: boolean }> = [
+  { route: 'home', label: 'Home', icon: '⌂', group: 'search' },
+  { route: 'discover', label: 'Discover', icon: '⌕', group: 'search' },
+  { route: 'saved', label: 'Saved jobs', icon: '☆', group: 'search' },
+  { route: 'applications', label: 'Applications', icon: '▤', group: 'search' },
+  { route: 'resume', label: 'Resume Studio', icon: '✎', group: 'career' },
+  { route: 'interviews', label: 'Interview Studio', icon: '◎', group: 'career' },
+  { route: 'profile', label: 'Career profile', icon: '◉', group: 'career' },
+  { route: 'insights', label: 'Career insights', icon: '◔', group: 'career' },
+  { route: 'operations', label: 'Operations', icon: '⚙', group: 'system' },
+  { route: 'users', label: 'Users', icon: '👥', group: 'system', admin: true },
+  { route: 'account', label: 'Account', icon: '☺', group: 'system' },
 ]
-/** Bottom bar on phones: the four most-used sections. */
-const BOTTOM_NAV = ['#jobs', '#sources', '#resume', '#profile']
+const BOTTOM: Route[] = ['home', 'discover', 'saved', 'applications']
 
-function NavLinks({ active, onNavigate }: { active: string; onNavigate?: () => void }) {
-  let group = ''
+function NavList({ route, user, onNavigate }: { route: Route; user: User; onNavigate?: () => void }) {
   return (
-    <nav aria-label="Main">
-      {NAV.map((item) => {
-        const heading = item.group !== group ? <p className="nav-heading">{(group = item.group)}</p> : null
-        return (
-          <div key={item.href}>
-            {heading}
-            {item.planned ? (
-              <span className="nav-item nav-planned" aria-disabled="true" title={`Planned (${item.planned})`}>
-                {item.label} <small>planned</small>
-              </span>
-            ) : (
-              <a className={`nav-item ${active === item.href ? 'active' : ''}`} href={item.href} aria-current={active === item.href ? 'page' : undefined} onClick={onNavigate}>
-                {item.label}
-              </a>
-            )}
-          </div>
-        )
-      })}
+    <nav aria-label="Main" className="nav-list">
+      {(['search', 'career', 'system'] as const).map((group) => (
+        <div key={group} className="nav-group">
+          <p className="nav-group-title">{group === 'search' ? 'Job search' : group === 'career' ? 'Career' : 'System'}</p>
+          {NAV.filter((n) => n.group === group && (!n.admin || user.role === 'admin')).map((n) => (
+            <a key={n.route} href={href(n.route)} className={`nav-link ${route === n.route ? 'active' : ''}`} aria-current={route === n.route ? 'page' : undefined} onClick={onNavigate}>
+              <span className="nav-icon" aria-hidden="true">{n.icon}</span>
+              {n.label}
+            </a>
+          ))}
+        </div>
+      ))}
     </nav>
   )
 }
 
-const emptyForm: ProfileInput = {
-  full_name: '',
-  email: '',
-  headline: '',
-  professional_summary: '',
-  phone: '',
-  location: '',
-  linkedin_url: '',
-  github_url: '',
-  portfolio_url: '',
+/** Session gate (Milestone 5.1): nothing of the workspace renders until
+ *  this backend confirms who is signed in. Any later 401 (expired or
+ *  revoked session) returns to the sign-in screen. */
+function App() {
+  // undefined = checking, null = signed out
+  const [user, setUser] = useState<User | null | undefined>(undefined)
+  useEffect(() => {
+    void me().then(setUser)
+    const signedOut = () => setUser(null)
+    window.addEventListener(UNAUTHORIZED_EVENT, signedOut)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, signedOut)
+  }, [])
+  if (user === undefined) {
+    return <div className="page"><p className="muted">Connecting to {ACTIVE_BACKEND.name}…</p></div>
+  }
+  if (user === null) {
+    // Reload after sign-in so nothing from a previous session stays in memory.
+    return <AuthScreens onSignedIn={() => { window.location.hash = '#/home'; window.location.reload() }} />
+  }
+  return <Workspace user={user} onRefresh={() => void me().then((u) => u && setUser(u))} />
 }
 
-function App() {
-  const [profile, setProfile] = useState<UserProfile | null>(null)
-  const [form, setForm] = useState<ProfileInput>(emptyForm)
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState(false)
-  // Job Inbox → Resume Studio hand-off (token re-triggers for the same job).
+function Workspace({ user, onRefresh }: { user: User; onRefresh: () => void }) {
+  const route = useRoute()
+  const online = useOnline()
+  const [menuOpen, setMenuOpen] = useState(false)
+  // A temporary password must be changed before anything else.
+  useEffect(() => {
+    if (user.must_change_password && route !== 'account') navigate('account')
+  }, [user.must_change_password, route])
+  async function signOut() {
+    try {
+      await logout()
+    } finally {
+      window.location.hash = '#/home'
+      window.location.reload()
+    }
+  }
+  // Job → Resume Studio hand-off (token re-triggers for the same job).
   const [resumeJobId, setResumeJobId] = useState<string | null>(null)
   const [resumeToken, setResumeToken] = useState(0)
-  // Source imports add jobs: bump to refresh the Job Inbox.
-  const [jobsToken, setJobsToken] = useState(0)
-  const [activeHash, setActiveHash] = useState(() => window.location.hash || '#profile')
-  const [menuOpen, setMenuOpen] = useState(false)
-  const online = useOnline()
-
-  useEffect(() => {
-    const onHash = () => setActiveHash(window.location.hash || '#profile')
-    window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
-  }, [])
-
-  const loadProfile = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-
-    try {
-      const data = await getProfile()
-
-      setProfile(data)
-
-      if (data) {
-        setForm({
-          full_name: data.full_name ?? '',
-          email: data.email ?? '',
-          headline: data.headline ?? '',
-          professional_summary: data.professional_summary ?? '',
-          phone: data.phone ?? '',
-          location: data.location ?? '',
-          linkedin_url: data.linkedin_url ?? '',
-          github_url: data.github_url ?? '',
-          portfolio_url: data.portfolio_url ?? '',
-        })
-      } else {
-        setForm({ ...emptyForm })
-      }
-    } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load your profile.',
-      )
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadProfile()
-  }, [loadProfile])
-
-  function handleChange(
-    event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
-  ){
-    const { name, value } = event.target
-
-    setForm((previous) => ({
-      ...previous,
-      [name]: value,
-    }))
-
-    setSuccess(false)
-    setError(null)
+  const openResumeFor = (jobId: string) => {
+    setResumeJobId(jobId)
+    setResumeToken((t) => t + 1)
+    navigate('resume')
   }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-
-    setSaving(true)
-    setError(null)
-    setSuccess(false)
-
-    const payload: ProfileRequest = {
-      full_name: form.full_name.trim(),
-      email: form.email.trim(),
-      headline: form.headline.trim() || null,
-      professional_summary: form.professional_summary.trim() || null,
-      phone: form.phone.trim() || null,
-      location: form.location.trim() || null,
-      linkedin_url: form.linkedin_url.trim() || null,
-      github_url: form.github_url.trim() || null,
-      portfolio_url: form.portfolio_url.trim() || null,
-    }
-
-    try {
-      const savedProfile = profile
-        ? await updateProfile(payload)
-        : await createProfile(payload)
-
-      setProfile(savedProfile)
-
-      setForm({
-        full_name: savedProfile.full_name ?? '',
-        email: savedProfile.email ?? '',
-        headline: savedProfile.headline ?? '',
-        professional_summary:
-          savedProfile.professional_summary ?? '',
-        phone: savedProfile.phone ?? '',
-        location: savedProfile.location ?? '',
-        linkedin_url: savedProfile.linkedin_url ?? '',
-        github_url: savedProfile.github_url ?? '',
-        portfolio_url: savedProfile.portfolio_url ?? '',
-      })
-
-      setSuccess(true)
-    } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to save your profile.',
-      )
-    } finally {
-      setSaving(false)
-    }
-  }
+  const openResume = (job: Job) => openResumeFor(job.id)
 
   return (
-    <div className="app">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-icon">J</div>
+    <div className="shell">
+      <a className="skip-link" href="#main">Skip to content</a>
+      <aside className="rail" aria-label="Navigation">
+        <a className="rail-brand" href={href('home')}>
+          <span className="brand-mark" aria-hidden="true">J</span>
           <span>Job Search OS</span>
-        </div>
-        <NavLinks active={activeHash} />
-        <div className="sidebar-footer">Milestone 2 · Job Intelligence</div>
+        </a>
+        <NavList route={route} user={user} />
+        <a className="user-chip" href={href('account')} title="Your account">
+          <strong>{user.display_name || user.email}</strong>
+          <span>{user.role === 'admin' ? 'Administrator' : 'Signed in'} · <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.preventDefault(); void signOut() }}>Sign out</button></span>
+        </a>
+        <a className="rail-foot backend-chip" href={href('operations')} title="Active backend — open Operations to switch">
+          <span className="dot dot-ok" aria-hidden="true" /> {ACTIVE_BACKEND.name}
+          {BACKENDS.length > 1 && <small> · switch</small>}
+        </a>
       </aside>
 
-      {/* Phones: slide-in menu with the full navigation. */}
       {menuOpen && (
-        <div className="mobile-menu-overlay" onClick={() => setMenuOpen(false)}>
-          <div className="mobile-menu" role="dialog" aria-modal="true" aria-label="Menu" onClick={(e) => e.stopPropagation()}>
-            <button className="mobile-menu-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}>×</button>
-            <NavLinks active={activeHash} onNavigate={() => setMenuOpen(false)} />
+        <div className="scrim" onClick={() => setMenuOpen(false)}>
+          <div className="sheet-menu" role="dialog" aria-modal="true" aria-label="Menu" onClick={(e) => e.stopPropagation()}>
+            <div className="drawer-head">
+              <span className="rail-brand"><span className="brand-mark" aria-hidden="true">J</span> Job Search OS</span>
+              <button className="icon-btn" aria-label="Close menu" onClick={() => setMenuOpen(false)}>×</button>
+            </div>
+            <NavList route={route} user={user} onNavigate={() => setMenuOpen(false)} />
+            <div className="user-chip">
+              <strong>{user.display_name || user.email}</strong>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void signOut()}>Sign out</button>
+            </div>
           </div>
         </div>
       )}
 
-      <main className="main-content">
-        <header className="topbar">
-          <button className="menu-button" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button>
-          <span>Personal Job Search OS</span>
-          <span className="environment">{online ? 'LOCAL · PRIVATE' : 'OFFLINE'}</span>
+      <div className="shell-main">
+        <header className="mobile-top">
+          <a className="rail-brand" href={href('home')}><span className="brand-mark" aria-hidden="true">J</span></a>
+          <strong>{NAV.find((n) => n.route === route)?.label}</strong>
+          <a className="backend-chip small" href={href('operations')} title="Active backend">{ACTIVE_BACKEND.name}</a>
+          <button className="icon-btn" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button>
         </header>
         {!online && (
           <div className="offline-banner" role="status">
-            You are offline. Saved pages stay visible, but searching, saving, analysis and exports need the backend — they will fail until you reconnect.
+            You are offline. The app shell is available, but loading jobs, saving, analysis and exports need the backend.
           </div>
         )}
-
-        <section className="dashboard profile-dashboard" id="profile">
-          <div className="page-heading">
-            <div>
-              <p className="eyebrow">YOUR CAREER WORKSPACE</p>
-              <h1>My Profile</h1>
-              <p className="subtitle">
-                Manage your personal information and professional
-                identity in one place.
-              </p>
+        <main id="main" className={`content content-${route}`}>
+          {route === 'home' && <Home onOpenResumeStudio={openResume} />}
+          {route === 'discover' && <Discover onOpenResumeStudio={openResume} />}
+          {route === 'saved' && <SavedJobs onOpenResumeStudio={openResume} />}
+          {route === 'applications' && <Applications onOpenResumeStudio={openResumeFor} />}
+          {route === 'resume' && (
+            <div className="page page-wide">
+              <ResumeStudio requestedJobId={resumeJobId} requestToken={resumeToken} />
             </div>
-
-            <div className="profile-indicator">
-              <span className="indicator-dot" />
-              {profile ? 'Profile created' : 'New profile'}
-            </div>
-          </div>
-
-          {loading ? (
-            <div className="state-card">
-              <div className="loader" />
-              <h2>Loading your profile</h2>
-              <p>Connecting to your profile service...</p>
-            </div>
-          ) : (
-            <>
-              {error && (
-                <div className="alert alert-error" role="alert">
-                  <strong>Something went wrong</strong>
-                  <p>{error}</p>
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => void loadProfile()}
-                  >
-                    Try again
-                  </button>
-                </div>
-              )}
-
-              {success && (
-                <div
-                  className="alert alert-success"
-                  role="status"
-                >
-                  <strong>Profile saved successfully!</strong>
-                  <p>Your changes have been saved.</p>
-                </div>
-              )}
-
-              <form onSubmit={handleSubmit}>
-                <div className="form-card">
-                  <div className="section-heading">
-                    <div className="section-icon">01</div>
-                    <div>
-                      <h2>Personal information</h2>
-                      <p>
-                        Basic details employers use to identify
-                        and contact you.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="form-grid">
-                    <div className="field">
-                      <label htmlFor="full_name">
-                        Full name <span>*</span>
-                      </label>
-                      <input
-                        id="full_name"
-                        name="full_name"
-                        value={form.full_name}
-                        onChange={handleChange}
-                        placeholder="Enter your full name"
-                        required
-                        maxLength={150}
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="email">
-                        Email address <span>*</span>
-                      </label>
-                      <input
-                        id="email"
-                        name="email"
-                        type="email"
-                        value={form.email}
-                        onChange={handleChange}
-                        placeholder="you@example.com"
-                        required
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="phone">
-                        Phone number
-                      </label>
-                      <input
-                        id="phone"
-                        name="phone"
-                        type="tel"
-                        value={form.phone ?? ''}
-                        onChange={handleChange}
-                        placeholder="+91 98765 43210"
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="location">
-                        Location
-                      </label>
-                      <input
-                        id="location"
-                        name="location"
-                        value={form.location ?? ''}
-                        onChange={handleChange}
-                        placeholder="City, Country"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="form-card">
-                  <div className="section-heading">
-                    <div className="section-icon">02</div>
-                    <div>
-                      <h2>Professional identity</h2>
-                      <p>
-                        Introduce yourself and communicate
-                        your professional strengths.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="headline">
-                      Professional headline
-                    </label>
-                    <input
-                      id="headline"
-                      name="headline"
-                      value={form.headline ?? ''}
-                      onChange={handleChange}
-                      placeholder="e.g. Full Stack Developer | React | Node.js"
-                      maxLength={200}
-                    />
-                    <small>
-                      A short description of your professional
-                      identity.
-                    </small>
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="professional_summary">
-                      Professional summary
-                    </label>
-                    <textarea
-                      id="professional_summary"
-                      name="professional_summary"
-                      value={form.professional_summary ?? ''}
-                      onChange={handleChange}
-                      placeholder="Write a brief introduction about your professional background, strengths and career goals..."
-                      rows={6}
-                      maxLength={5000}
-                    />
-                    <small>
-                      Highlight your experience, skills and
-                      career aspirations.
-                    </small>
-                  </div>
-                </div>
-
-                <div className="form-card">
-                  <div className="section-heading">
-                    <div className="section-icon">03</div>
-                    <div>
-                      <h2>Online presence</h2>
-                      <p>
-                        Share your professional profiles and
-                        portfolio with potential employers.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="linkedin_url">
-                      LinkedIn URL
-                    </label>
-                    <input
-                      id="linkedin_url"
-                      name="linkedin_url"
-                      type="url"
-                      value={form.linkedin_url ?? ''}
-                      onChange={handleChange}
-                      placeholder="https://linkedin.com/in/yourprofile"
-                    />
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="github_url">
-                      GitHub URL
-                    </label>
-                    <input
-                      id="github_url"
-                      name="github_url"
-                      type="url"
-                      value={form.github_url ?? ''}
-                      onChange={handleChange}
-                      placeholder="https://github.com/yourusername"
-                    />
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="portfolio_url">
-                      Portfolio URL
-                    </label>
-                    <input
-                      id="portfolio_url"
-                      name="portfolio_url"
-                      type="url"
-                      value={form.portfolio_url ?? ''}
-                      onChange={handleChange}
-                      placeholder="https://yourportfolio.com"
-                    />
-                  </div>
-                </div>
-
-                <div className="form-actions">
-                  <p>
-                    <span>*</span> Required fields
-                  </p>
-
-                  <button
-                    type="submit"
-                    className="save-button"
-                    disabled={saving}
-                  >
-                    {saving
-                      ? 'Saving...'
-                      : profile
-                        ? 'Update profile'
-                        : 'Create profile'}
-                  </button>
-                </div>
-              </form>
-              {profile && <CareerData />}
-            </>
           )}
-        </section>
-        <Jobs
-          refreshToken={jobsToken}
-          onOpenResumeStudio={(job) => {
-            setResumeJobId(job.id)
-            setResumeToken((t) => t + 1)
-          }}
-        />
-        <SourceManagement onJobsChanged={() => setJobsToken((t) => t + 1)} />
-        <ResumeStudio
-          requestedJobId={resumeJobId}
-          requestToken={resumeToken}
-        />
-      </main>
+          {route === 'interviews' && <InterviewStudio />}
+          {route === 'profile' && <CareerProfile />}
+          {route === 'insights' && <Insights />}
+          {route === 'operations' && <Operations user={user} />}
+          {route === 'account' && <Account user={user} onRefresh={onRefresh} />}
+          {route === 'users' && (user.role === 'admin' ? <AdminUsers me={user} /> : <p className="muted">Only administrators can manage users.</p>)}
+        </main>
+      </div>
 
-      {/* Phones: thumb-reachable bottom navigation. */}
-      <nav className="bottom-nav" aria-label="Quick navigation">
-        {BOTTOM_NAV.map((href) => {
-          const item = NAV.find((n) => n.href === href)!
+
+      <nav className="tabbar" aria-label="Quick navigation">
+        {BOTTOM.map((r) => {
+          const item = NAV.find((n) => n.route === r)!
           return (
-            <a key={href} href={href} className={activeHash === href ? 'active' : ''} aria-current={activeHash === href ? 'page' : undefined}>
-              {item.short ?? item.label}
+            <a key={r} href={href(r)} className={route === r ? 'active' : ''} aria-current={route === r ? 'page' : undefined}>
+              <span aria-hidden="true">{item.icon}</span>
+              {item.label.replace(' jobs', '')}
             </a>
           )
         })}
-        <button onClick={() => setMenuOpen(true)} aria-label="More sections">More</button>
+        <button onClick={() => setMenuOpen(true)} aria-label="More sections">
+          <span aria-hidden="true">☰</span>More
+        </button>
       </nav>
     </div>
   )

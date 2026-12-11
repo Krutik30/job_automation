@@ -183,11 +183,13 @@ impl CandidateData {
     }
 }
 
-pub async fn load_candidate(pool: &PgPool) -> Result<CandidateData, sqlx::Error> {
+/// One user's career data (never another user's: Milestone 5.1).
+pub async fn load_candidate(pool: &PgPool, user_id: Uuid) -> Result<CandidateData, sqlx::Error> {
     let profile = sqlx::query_as::<_, ProfileLite>(
         "SELECT id, full_name, headline, professional_summary, location
-         FROM user_profiles ORDER BY created_at LIMIT 1",
+         FROM user_profiles WHERE user_id = $1",
     )
+    .bind(user_id)
     .fetch_optional(pool)
     .await?;
 
@@ -258,13 +260,15 @@ pub async fn load_candidate(pool: &PgPool) -> Result<CandidateData, sqlx::Error>
 
 /// Skill names marked `learning` or `interested` in any search profile.
 /// These never count as demonstrated skills on their own.
-pub async fn load_learning_skills(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+pub async fn load_learning_skills(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT LOWER(TRIM(s->>'name'))
          FROM job_search_profiles p, jsonb_array_elements(p.skills) s
-         WHERE s->>'classification' IN ('learning', 'interested')
+         WHERE p.user_id = $1
+           AND s->>'classification' IN ('learning', 'interested')
            AND COALESCE(TRIM(s->>'name'), '') <> ''",
     )
+    .bind(user_id)
     .fetch_all(pool)
     .await
 }

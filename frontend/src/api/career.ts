@@ -15,10 +15,10 @@ export interface CareerRecord {
   [key: string]: unknown
 }
 
-const API_BASE_URL = '/api/v1'
+import { API_BASE as API_BASE_URL, authFetch } from './config'
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${url}`, {
+  const response = await authFetch(`${API_BASE_URL}${url}`, {
     ...options,
     headers: {
       ...(options?.body ? { 'Content-Type': 'application/json' } : {}),

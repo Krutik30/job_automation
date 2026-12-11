@@ -21,7 +21,7 @@ code-verified) and [docs/roadmap.md](docs/roadmap.md) (product milestones).
 | Job intelligence | Freshness/repost detection, cross-source dedup, structured JD, explainable Job Fit, **Job Opportunity Workspace** ([docs](docs/job-intelligence.md)) | 🧪 (Milestone 2) |
 | Discovery | Quick search over Remotive, Jobicy, Remote OK; run history; Ollama fit analysis | ✅ |
 | Discovery | **Search profiles**: titles, keywords, phrases, classified skills, domains, locations, experience, employment type, salary, companies, schedule, per-profile history | 🧪 (Milestone 1) |
-| Sources | **Source Management** (catalog, enable/disable, sync health), Recruitee + Workable boards, Indian city aliases; Indian job sites evaluated — manual link only ([docs](docs/indian-sources.md)) | 🧪 (Milestone 2) |
+| Sources | Automatic (Source Management UI removed in M3; backend catalog kept), Adzuna + Jooble (keys required), Recruitee + Workable boards, Indian city aliases; Indian job sites evaluated — manual link only ([docs](docs/indian-sources.md)) | 🧪 (Milestone 2) |
 | Mobile | Responsive layout, installable PWA shell, offline banner ([docs](docs/mobile-pwa.md)) | 🧪 (Milestone 2) |
 | Resume Studio | JD analysis, career story, evidence-validated tailored resumes, versions, approval, editing, DOCX/PDF export, resume import | 🧪 |
 | Applications | Prepare application, tracking, timeline, follow-ups | 🗓 |
@@ -110,7 +110,7 @@ assistants: read [docs/AI_CONTEXT.md](docs/AI_CONTEXT.md) first.
 | Operations | [Deployment](docs/DEPLOYMENT_GUIDE.md) · [Security](docs/SECURITY_DOCUMENTATION.md) |
 | Quality & planning | [Codebase health](docs/CODEBASE_HEALTH_REPORT.md) · [Development roadmap](docs/DEVELOPMENT_ROADMAP.md) · [Audit report](docs/PROJECT_AUDIT_REPORT.md) |
 
-Milestone 2 notes: [job intelligence](docs/job-intelligence.md) ·
+Milestone 3: [automated discovery](docs/automated-discovery.md) · Milestone 2 notes: [job intelligence](docs/job-intelligence.md) ·
 [source adapters](docs/source-adapters.md) · [Indian sources & restrictions](docs/indian-sources.md) ·
 [mobile & PWA](docs/mobile-pwa.md).
 
@@ -133,7 +133,20 @@ Feature notes:
 
 ## Current milestone
 
-**Milestone 2 — Job Intelligence, Mobile Experience and Indian Sources**
-(implemented, needs local verification; migration `202612110001`). See
-[docs/roadmap.md](docs/roadmap.md). Next: Milestone 3 — Resume and
-Application Connection.
+**Milestone 5 — Hybrid cloud & distributed AI workers** (implemented, needs
+local verification; migration `202612140001`): Oracle backend + PostgreSQL,
+Vercel frontend, token auth, Ollama workers on Oracle and/or your Windows PC
+(outbound only), Operations page. See
+[docs/deployment-oracle.md](docs/deployment-oracle.md) and
+[docs/distributed-ai.md](docs/distributed-ai.md).
+
+**Milestone 4 — Automated Job-to-Application Pipeline** (implemented, needs
+local verification; migration `202612130001`): Interested / Prepare
+application → analysis, tailored resume and cover letter drafts → one review
+step → you apply on the employer's site. See
+[docs/application-pipeline.md](docs/application-pipeline.md).
+
+**Milestone 3 — Automated India Discovery and Career Workspace**
+(implemented, needs local verification; migration `202612120001`): twice-daily
+discovery, Adzuna/Jooble (free keys required), show-all ranked matching and a
+redesigned UI. See [docs/automated-discovery.md](docs/automated-discovery.md).

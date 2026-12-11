@@ -1,21 +1,47 @@
 # Security Documentation
 
-Threat model: a single user's personal data (contact details, work history,
-resumes) on their own machine. The main risks are exposure of the
-unauthenticated API beyond the user, and untrusted external content (job
-feeds, web pages, uploaded files, model output). Findings are labelled
+Threat model (Milestone 5.1): several people's personal data (contact
+details, work history, resumes, applications) on one backend, Oracle Cloud
+or a local PC. Each person has a private workspace. The main risks are one
+user reaching another's data, session theft or forgery, and untrusted
+external content (job feeds, web pages, uploaded files, model output). Findings are labelled
 **Confirmed** (visible in code) or **Potential** (depends on environment;
 not demonstrated).
 
 ## 1. Authentication
 
-None. No users, sessions, tokens, API keys or CSRF tokens. The only control
-is `APP_HOST=127.0.0.1` (default, `config/mod.rs`).
+Implemented in Milestone 5.1 (see [architecture.md §7](architecture.md)):
+
+- **Passwords:** per-user accounts with Argon2id hashes and a 12-character
+  minimum. Hashes are never returned or logged.
+- **Sessions:** a random 256-bit session token in the `jsos_session`
+  HttpOnly cookie (SameSite Lax by default, Secure in production). Only its
+  SHA-256 is stored. Expiry is sliding (`SESSION_TTL_HOURS`) and absolute
+  (`SESSION_MAX_DAYS`). Users can revoke one session, all sessions
+  (logout-everywhere), or have them revoked on a password change or reset.
+- **CSRF:** a synchronizer token per session, sent as `X-CSRF-Token`, held
+  only in memory by the frontend. Nothing is stored in localStorage.
+- **Brute force:** generic login errors and a dummy-hash timing equalizer.
+  Limits are 20 attempts per client and 8 per account per 15 minutes, for
+  login, reset and password change.
+- **Bootstrap:** no default password and no public sign-up. The one-time
+  setup needs `SETUP_TOKEN` and works only while no user exists.
+- **Reset:** admin-issued, single-use, 60-minute token (stored as a hash).
+- **Workers:** a separate machine identity (id plus secret; env or hashed
+  provisioned secret). Never accepted as, or mixed with, a user session.
 
 ## 2. Authorization
 
-None needed for the single-user design; every endpoint can read and modify
-everything. User roles: none.
+- **Roles:** `admin` and `user`. Admin routes (`/admin/*`, `/ai/*` except
+  `/ai/status`, `/config*`, `/discovery/cycles`, source-settings writes) are
+  checked in the middleware and again by the `AdminUser` extractor.
+- **Ownership:** every user-owned table has a `user_id` (or inherits it from
+  its parent), and every query filters by the caller's id. Another user's
+  id answers 404 (no IDOR, no existence leak). Admin grants **no** access to
+  other users' data.
+- **Background work** keeps the owner: discovery runs, analysis context,
+  and the AI task `user_id`.
+- No row-level security: enforcement is application-level, by design.
 
 ## 3. Data protection
 
@@ -27,6 +53,8 @@ everything. User roles: none.
 | Data sent externally | Job feed/board requests contain only search keywords / board slugs; Ollama is local | Anthropic fallback removed — no personal data leaves the machine unless `OLLAMA_BASE_URL` points to a remote host |
 
 Logs: `AppError` logs internal error text; it doesn't log request bodies.
+Auth and configuration events log user ids, setting keys and worker ids,
+never passwords, tokens, cookies, setting values or career content.
 
 ## 4. Input validation
 
@@ -56,9 +84,9 @@ Logs: `AppError` logs internal error text; it doesn't log request bodies.
 
 | # | Risk | Status | Severity | Location | Recommendation |
 |---|---|---|---|---|---|
-| S1 | Unauthenticated API; exposed if `APP_HOST` is changed to `0.0.0.0` or the port is forwarded | Confirmed (by design) | High if exposed / Low on localhost | `config/mod.rs`, `lib.rs` | Refuse non-loopback binds unless an auth token is configured |
+| S1 | ~~Unauthenticated API~~ — resolved in Milestone 5.1 (per-user sessions, CSRF, roles, ownership) | Resolved | — | `infrastructure/http.rs`, `auth/` | Keep the "every handler takes `CurrentUser`" rule |
 | S2 | DNS rebinding / cross-site requests to `127.0.0.1:3000` from a malicious web page: no `Host`/`Origin` check. JSON endpoints need a CORS preflight (blocked, because no CORS layer exists), but `POST /jobs/search` and `POST /jobs/search/profiles/{id}/run` read a raw body, so a `text/plain` cross-site POST can trigger a search. With DNS rebinding, a page could read all data. | Potential | Medium | `api/search.rs` (`Bytes` bodies), no host check middleware | Add middleware allowing only `Host: localhost/127.0.0.1:<port>` and rejecting foreign `Origin`; require JSON content type |
-| S3 | SSRF via `POST /jobs/extract`: fetches any URL, including localhost/private IPs (e.g. the Ollama API or router admin pages) | Confirmed | Medium (local user is the only caller, but combines with S2) | `jobs/extract.rs:150-170` | Block loopback, link-local and private ranges after DNS resolution; allow http/https only |
+| S3 | SSRF via `POST /jobs/extract`: fetches any URL, including localhost/private IPs (e.g. the Ollama API on the server). **With several users on Oracle, any signed-in user can reach services on the VM's loopback this way.** | Confirmed, still open | **High on a shared backend** | `jobs/extract.rs` | Block loopback, link-local and private ranges after DNS resolution (and on redirects); allow http/https only |
 | S4 | Unbounded response body in extract (`.text()` before truncating to 4 MB) → memory exhaustion from a huge page | Confirmed | Low | `jobs/extract.rs` | Stream with a byte cap (as `sources/http.rs` does with 25 MB) |
 | S5 | Resume integrity: a client can move a verified statement to another employer, or cite another record as evidence, and it stays `Verified` | Confirmed | High (product integrity; truthfulness guarantee) | `resume/store.rs:445-511`, `resume/validate.rs:316-330` | Match claims per entry; restrict evidence ids to the entry's own record (+ skills) |
 | S6 | Spoofed browser user agent in extract, contradicting the honest-UA policy of the source client | Confirmed | Low (terms-of-use) | `jobs/mod.rs:~296` | Use the honest UA |
@@ -66,6 +94,11 @@ Logs: `AppError` logs internal error text; it doesn't log request bodies.
 | S8 | Uploaded resumes (BYTEA) are kept forever with no delete endpoint | Confirmed | Low (privacy) | `resume_imports` | Add delete / retention |
 | S9 | Real `backend/.env` in the working folder of a non-Git project → risk of copying it along with the source | Potential | Low | `backend/.env` | `git init` before sharing; keep `.gitignore` |
 | S10 | Error bodies from axum extractor rejections reveal serde messages | Confirmed | Low | axum defaults | Acceptable locally |
+| S11 | Rate limits are in memory and per instance; the client key uses the first `X-Forwarded-For` hop, which a client can spoof when the backend is reachable without the proxy | Confirmed | Medium | `infrastructure/http.rs` | Keep the backend on 127.0.0.1 behind Caddy (which sets the header); move limits to PostgreSQL for several instances |
+| S12 | `must_change_password` is enforced by the frontend (forced Account page), not by the API | Confirmed | Low (the user already knows the temporary password) | `App.tsx` | Reject non-account API calls while the flag is set |
+| S13 | Login is not CSRF-protected (login CSRF); SameSite=Lax mitigates cross-site form posts | Potential | Low | `api/auth.rs` | Pre-session CSRF token if needed |
+| S14 | Analysis queue position and AI-overview counts are instance-wide (counts only, no content); admins see task metadata (purpose, job id, model) but not prompts | Confirmed (by design) | Low | `jobs/intelligence.rs`, `ai/mod.rs` | Accept, or scope counts per user |
+| S15 | `ai_tasks.payload` stores the prompt (the owner's job and career text) until cleanup; the database operator can read it | Confirmed (by design) | Low | `ai_tasks` | Purge completed payloads after N days |
 
 ## 7. Dependency risks
 

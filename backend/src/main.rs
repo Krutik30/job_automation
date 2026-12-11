@@ -28,13 +28,40 @@ async fn main() -> anyhow::Result<()> {
     // Apply pending SQL migrations.
     run_migrations(&db).await?;
 
+    job_search_os_backend::ai::init(db.clone());
+    // Leader election (PostgreSQL advisory lock): only the leader runs the
+    // schedulers, the analysis worker and startup recovery.
+    job_search_os_backend::infrastructure::leader::start(db.clone()).await;
+
     // Searches/analyses left running by a previous process cannot resume.
-    job_search_os_backend::jobs::search::recover_interrupted(&db)
-        .await
-        .context("Failed to reset interrupted job searches")?;
-    job_search_os_backend::resume::store::recover_interrupted(&db)
-        .await
-        .context("Failed to reset interrupted resume generations")?;
+    // Only the leader recovers, so a second instance never resets work
+    // another instance is still doing.
+    if job_search_os_backend::infrastructure::leader::is_leader() {
+        job_search_os_backend::jobs::search::recover_interrupted(&db)
+            .await
+            .context("Failed to reset interrupted job searches")?;
+        job_search_os_backend::jobs::discovery::recover_interrupted(&db)
+            .await
+            .context("Failed to reset interrupted discovery cycles")?;
+        job_search_os_backend::resume::store::recover_interrupted(&db)
+            .await
+            .context("Failed to reset interrupted resume generations")?;
+    } else {
+        tracing::info!("Another instance is the leader: background work stays there");
+    }
+    if job_search_os_backend::ai::workers_mode() {
+        let workers = job_search_os_backend::ai::worker_creds().len();
+        tracing::info!(workers, "AI_EXECUTION=workers: Ollama calls are executed by registered workers");
+        if workers == 0 {
+            tracing::warn!("AI_WORKERS is empty: AI work will wait until a worker is configured");
+        }
+    }
+    // Runtime configuration overrides (Operations → Configuration).
+    job_search_os_backend::config::settings::reload(&db).await.context("Failed to load configuration overrides")?;
+    job_search_os_backend::config::settings::spawn_reload(db.clone());
+    if job_search_os_backend::auth::needs_setup(&db).await.unwrap_or(false) {
+        tracing::warn!("No user accounts yet: open the app and complete setup with SETUP_TOKEN (existing data is assigned to that administrator)");
+    }
     match job_search_os_backend::jobs::ollama::config() {
         Some(cfg) => tracing::info!(
             model = %cfg.model,
@@ -75,10 +102,33 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Ctrl+C everywhere; SIGTERM on Unix (systemd stop/restart). In-flight
+/// requests finish; leases of tasks held by workers expire and are re-queued
+/// by the next leader; the advisory lock is released with the connection.
 async fn shutdown_signal() {
-    tokio::signal::ctrl_c()
-        .await
-        .expect("Failed to listen for shutdown signal");
-
+    let ctrl_c = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "Failed to listen for Ctrl+C");
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                tracing::error!(%error, "Failed to listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
     tracing::info!("Shutdown signal received");
 }

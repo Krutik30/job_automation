@@ -12,6 +12,21 @@ here has been tagged or released; `backend/Cargo.toml` is at `0.1.0` and
 
 ## [Unreleased]
 
+### Milestone 5.1 — Configuration UI, multi-user accounts, private workspaces
+- Added: user accounts (Argon2id), HttpOnly cookie sessions with CSRF, roles admin/user, one-time
+  setup (`SETUP_TOKEN`), password change, admin-issued reset links, session list/revoke,
+  logout-everywhere, admin Users page (accounts only), Account page, sign-in/setup/reset screens.
+- Added: per-user ownership (`user_id`) on all user data. All APIs, background discovery, analysis
+  context, resume generation, imports and exports are scoped to the owner; another user's ids → 404.
+- Added: Operations → Configuration — runtime settings (`app_settings`, validated, UI → env → default),
+  environment management (add/edit/remove/default/test backends in the browser), worker credential
+  provisioning (secret shown once, hash stored), rotate/revoke.
+- Changed: per-user preferences (`user_settings.auto_prepare_on_interest`); discovery cycles run every
+  enabled user's profiles; `/ai/*`, `/config`, `/admin/*`, `/discovery/cycles` are admin-only; discovery run/retry is scoped to the caller (admins retry for everyone).
+- Removed: shared `APP_API_TOKEN` and the bind-address token check.
+- Migration: `202612160001_users_and_ownership.sql` (manual rollback:
+  `backend/migrations_rollback/202612160001_users_and_ownership.down.sql`).
+
 ### Milestone 2 — Job Intelligence, Mobile and Indian Sources
 - Added: Job Opportunity Workspace, inbox views, `PATCH /jobs/{id}` (fixes inbox status changes),
   source catalog + Source Management UI (`GET /sources/catalog`, `PUT /sources/{id}/settings`),

@@ -20,6 +20,11 @@ pub struct AppError {
 }
 
 impl AppError {
+    /// The detailed (internal) error text, for logs only.
+    pub fn detail(&self) -> &str {
+        &self.internal_error
+    }
+
     pub fn internal(error: impl Display) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -69,6 +74,21 @@ impl AppError {
             message: message.clone(),
             internal_error: message,
         }
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self { status: StatusCode::UNAUTHORIZED, code: "UNAUTHORIZED", message: message.clone(), internal_error: message }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self { status: StatusCode::FORBIDDEN, code: "FORBIDDEN", message: message.clone(), internal_error: message }
+    }
+
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self { status: StatusCode::TOO_MANY_REQUESTS, code: "RATE_LIMITED", message: message.clone(), internal_error: message }
     }
 
     /// An external service (e.g. a job board API) failed. The message is

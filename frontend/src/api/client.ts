@@ -1,6 +1,6 @@
 import type { UserProfile, ProfileRequest } from '../types/profile'
 
-const API_BASE_URL = '/api/v1'
+import { API_BASE as API_BASE_URL, authFetch } from './config'
 
 export interface HealthResponse {
   status: string
@@ -31,19 +31,19 @@ async function handleResponse<T>(response: Response): Promise<T> {
 }
 
 export async function getHealth(): Promise<HealthResponse> {
-  const response = await fetch(`${API_BASE_URL}/health`)
+  const response = await authFetch(`${API_BASE_URL}/health`)
   return handleResponse<HealthResponse>(response)
 }
 
 export async function getProfile(): Promise<UserProfile | null> {
-  const response = await fetch(`${API_BASE_URL}/profile`)
+  const response = await authFetch(`${API_BASE_URL}/profile`)
   return handleResponse<UserProfile | null>(response)
 }
 
 export async function createProfile(
   input: ProfileRequest,
 ): Promise<UserProfile> {
-  const response = await fetch(`${API_BASE_URL}/profile`, {
+  const response = await authFetch(`${API_BASE_URL}/profile`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -57,7 +57,7 @@ export async function createProfile(
 export async function updateProfile(
   input: ProfileRequest,
 ): Promise<UserProfile> {
-  const response = await fetch(`${API_BASE_URL}/profile`, {
+  const response = await authFetch(`${API_BASE_URL}/profile`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',

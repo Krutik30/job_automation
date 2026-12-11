@@ -6,6 +6,7 @@
 pub mod analysis;
 pub mod catalog;
 pub mod dedup;
+pub mod discovery;
 pub mod extract;
 pub mod fit;
 pub mod freshness;
@@ -112,6 +113,21 @@ pub struct JobListItem {
     pub source_count: i64,
     /// Job Fit confidence (high | medium | low) of the stored analysis.
     pub fit_confidence: Option<String>,
+    // --- Milestone 3 -----------------------------------------------------
+    pub salary_min: Option<i64>,
+    pub salary_max: Option<i64>,
+    pub salary_currency: Option<String>,
+    /// Closing date published by the source (never inferred).
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Years required by the job, from the JD analysis (null = not stated / not analyzed).
+    pub experience_min: Option<f64>,
+    pub experience_max: Option<f64>,
+    /// JSON array of required skills from the JD analysis.
+    pub required_skills: Option<Value>,
+    /// Search profiles that found this job.
+    pub profile_names: Option<Vec<String>>,
+    /// 1 strong · 2 good · 3 partial (stretch) · 4 low · 5 not scored.
+    pub match_tier: i32,
 }
 
 /// Input for creating/updating a job. Also used as the "draft" returned by

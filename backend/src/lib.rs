@@ -1,4 +1,7 @@
+pub mod ai;
 pub mod api;
+pub mod applications;
+pub mod auth;
 pub mod config;
 pub mod errors;
 pub mod infrastructure;
@@ -12,9 +15,39 @@ use state::AppState;
 use tower_http::trace::TraceLayer;
 
 pub fn create_router(state: AppState) -> Router {
+    let auth_state = state.clone();
     Router::new()
         .route("/api/v1/health", get(api::health::health))
         .route("/api/v1/ready", get(api::health::ready))
+        // Authentication and accounts (Milestone 5.1).
+        .route("/api/v1/auth/setup-status", get(api::auth::setup_status))
+        .route("/api/v1/auth/setup", axum::routing::post(api::auth::setup))
+        .route("/api/v1/auth/login", axum::routing::post(api::auth::login))
+        .route("/api/v1/auth/logout", axum::routing::post(api::auth::logout))
+        .route("/api/v1/auth/logout-all", axum::routing::post(api::auth::logout_all))
+        .route("/api/v1/auth/me", get(api::auth::me))
+        .route("/api/v1/auth/password", axum::routing::post(api::auth::change_password))
+        .route("/api/v1/auth/reset", axum::routing::post(api::auth::complete_reset))
+        .route("/api/v1/auth/sessions", get(api::auth::sessions))
+        .route("/api/v1/auth/sessions/{id}", axum::routing::delete(api::auth::revoke_session))
+        .route(
+            "/api/v1/account/settings",
+            get(api::auth::get_settings).put(api::auth::update_settings),
+        )
+        // Admin: accounts only (never other users' data).
+        .route(
+            "/api/v1/admin/users",
+            get(api::admin::list_users).post(api::admin::create_user),
+        )
+        .route("/api/v1/admin/users/{id}", axum::routing::put(api::admin::update_user))
+        .route("/api/v1/admin/users/{id}/reset", axum::routing::post(api::admin::issue_reset))
+        .route(
+            "/api/v1/admin/users/{id}/revoke-sessions",
+            axum::routing::post(api::admin::revoke_sessions),
+        )
+        // Operations → Configuration (admin).
+        .route("/api/v1/config", get(api::config::get_config))
+        .route("/api/v1/config/{key}", axum::routing::put(api::config::set_setting))
         .route(
             "/api/v1/profile",
             get(api::profile::get_profile)
@@ -138,6 +171,31 @@ pub fn create_router(state: AppState) -> Router {
             axum::routing::post(api::search::run_profile),
         )
         .route("/api/v1/ai/status", get(api::search::ai_status))
+        // Automated discovery (Milestone 3).
+        .route("/api/v1/discovery/status", get(api::discovery::status))
+        .route("/api/v1/discovery/cycles", get(api::discovery::cycles))
+        .route("/api/v1/discovery/run", axum::routing::post(api::discovery::run_now))
+        .route("/api/v1/discovery/retry", axum::routing::post(api::discovery::retry_failed))
+        // Job-to-application pipeline (Milestone 4).
+        .route("/api/v1/applications", get(api::applications::list).post(api::applications::prepare))
+        .route("/api/v1/applications/{id}", get(api::applications::package).put(api::applications::save))
+        .route("/api/v1/applications/{id}/approve", axum::routing::post(api::applications::approve))
+        .route("/api/v1/applications/{id}/open", axum::routing::post(api::applications::open_apply))
+        .route("/api/v1/applications/{id}/submitted", axum::routing::post(api::applications::submitted))
+        .route("/api/v1/applications/{id}/withdraw", axum::routing::post(api::applications::withdraw))
+        // Distributed AI workers (Milestone 5). Worker routes use worker
+        // credentials (never user sessions); /ai/* routes require an admin.
+        .route("/api/v1/worker/heartbeat", axum::routing::post(api::workers::heartbeat))
+        .route("/api/v1/worker/claim", axum::routing::post(api::workers::claim))
+        .route("/api/v1/worker/tasks/{id}/result", axum::routing::post(api::workers::result))
+        .route("/api/v1/worker/tasks/{id}/release", axum::routing::post(api::workers::release))
+        .route("/api/v1/system", get(api::system::info))
+        .route("/api/v1/ai/overview", get(api::workers::overview))
+        .route("/api/v1/ai/settings", axum::routing::put(api::workers::update_settings))
+        .route("/api/v1/ai/workers", axum::routing::post(api::workers::provision))
+        .route("/api/v1/ai/workers/{id}", axum::routing::put(api::workers::update_worker))
+        .route("/api/v1/ai/workers/{id}/credentials", axum::routing::delete(api::workers::revoke))
+        .route("/api/v1/ai/tasks/{id}/retry", axum::routing::post(api::workers::retry_task))
         // Resume Studio.
         .route(
             "/api/v1/resume/jd-analysis",
@@ -223,5 +281,10 @@ pub fn create_router(state: AppState) -> Router {
                 .delete(api::jobs::delete_job),
         )
         .with_state(state)
+        // Innermost first: auth → CORS (answers preflight) → tracing →
+        // request id (outermost, so every log line carries it).
+        .layer(axum::middleware::from_fn_with_state(auth_state, infrastructure::http::authenticate))
+        .layer(axum::middleware::from_fn(infrastructure::http::cors))
         .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(infrastructure::http::request_id))
 }

@@ -61,7 +61,30 @@ AI preference note.
 | Profile-aware AI preference note | Not done (moved to later) |
 | SmartRecruiters adapter, scheduled company-board sync | Not done (candidates for later) |
 
-## Milestone 3 — Resume and Application Connection (planned)
+## Milestone 3 (current) — Automated India Discovery and Career Workspace (implemented — needs local verification)
+
+Twice-daily discovery (08:00/20:00 IST), Adzuna + Jooble adapters
+(credentials required), show-all matching with ranking and rules pre-scoring,
+posting-freshness filters, `expires_at`, discovery status/history/retry API,
+Source Management removed from the UI, redesigned frontend (Home, Discover,
+Saved, Applications, Career Profile, Career Insights). See
+[automated-discovery.md](automated-discovery.md).
+
+## Milestone 5 — Hybrid Cloud & Distributed AI Workers (implemented — needs local verification)
+
+Oracle production backend/DB, Vercel frontend, API token + CORS, request IDs,
+leader election, distributed Ollama workers (leases, routing, retries),
+Operations page, execution independence. See
+[deployment-oracle.md](deployment-oracle.md), [distributed-ai.md](distributed-ai.md).
+
+## Milestone 4 — Automated Job-to-Application Pipeline (implemented — needs local verification)
+
+Show-all discovery, analysis queue with AI backfill, application packages
+(resume draft, cover letter draft, required details), one review step,
+approval, apply-page hand-off and self-reported submission. See
+[application-pipeline.md](application-pipeline.md).
+
+## Next — Resume and Application Connection (remaining: Resume Readiness Score, export history)
 
 - Resume Readiness Score (keyword coverage, evidence-backed skill coverage,
   experience/project relevance, responsibility alignment, structure, parsing

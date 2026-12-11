@@ -1,7 +1,14 @@
+pub mod admin;
+pub mod applications;
+pub mod auth;
 pub mod career;
+pub mod config;
+pub mod discovery;
 pub mod health;
 pub mod jobs;
 pub mod profile;
 pub mod resume;
 pub mod search;
 pub mod sources;
+pub mod system;
+pub mod workers;

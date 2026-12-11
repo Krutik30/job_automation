@@ -1,4 +1,4 @@
-const API = '/api/v1'
+import { API_BASE as API, authFetch } from './config'
 
 export type ClaimStatus = 'verified' | 'rewritten' | 'needs_confirmation' | 'user_confirmed' | 'unsupported'
 export type Decision = 'pending' | 'accepted' | 'rejected'
@@ -69,7 +69,7 @@ export interface ImportView {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`${API}${path}`, {
+  const response = await authFetch(`${API}${path}`, {
     ...options,
     headers: { ...(options?.body ? { 'Content-Type': 'application/json' } : {}), ...options?.headers },
   })
@@ -99,6 +99,39 @@ export const approveVersion = (id: string) => request<ResumeVersion>(`/resume/ve
 export const duplicateVersion = (id: string) => request<ResumeVersion>(`/resume/versions/${id}/duplicate`, { method: 'POST' })
 export const exportUrl = (id: string, format: 'docx' | 'pdf' | 'txt', inline = false) =>
   `${API}/resume/versions/${id}/export?format=${format}${inline ? '&disposition=inline' : ''}`
+
+/** Download (or open, for `inline`) an export with the session cookie: plain
+ *  links cannot send the Authorization header to a cross-origin backend. */
+export async function downloadExport(id: string, format: 'docx' | 'pdf' | 'txt', inline = false): Promise<void> {
+  // Open the tab first so pop-up blockers allow it.
+  const tab = inline ? window.open('about:blank', '_blank') : null
+  const response = await authFetch(exportUrl(id, format, inline))
+  if (!response.ok) {
+    tab?.close()
+    let message = `Export failed (${response.status})`
+    try {
+      const body = await response.json()
+      message = body.message || message
+    } catch {
+      /* keep HTTP message */
+    }
+    throw new Error(message)
+  }
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  if (tab) {
+    tab.location.href = url
+  } else {
+    const name = /filename="?([^";]+)"?/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? `resume.${format}`
+    const a = document.createElement('a')
+    a.href = url
+    a.download = name
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
 
 export const listImports = () => request<ImportSummary[]>('/resume/imports')
 export const getImport = (id: string) => request<ImportView>(`/resume/imports/${id}`)

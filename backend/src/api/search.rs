@@ -11,6 +11,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::{
+    auth::CurrentUser,
     errors::app_error::AppError,
     jobs::{
         ollama,
@@ -50,6 +51,7 @@ pub struct SearchRequest {
 /// continues in the background; poll `GET /api/v1/jobs/search/runs/{id}`.
 pub async fn start_search(
     State(state): State<AppState>,
+    user: CurrentUser,
     body: Bytes,
 ) -> Result<(StatusCode, Json<SearchRunView>), AppError> {
     let request: SearchRequest = optional_body(&body)?;
@@ -57,15 +59,15 @@ pub async fn start_search(
     if let Some(keywords) = request.keywords {
         let update = PreferencesUpdate { keywords: Some(keywords), ..Default::default() };
         search::validate_update(&update).map_err(AppError::bad_request)?;
-        search::update_preferences(&state.db, update)
+        search::update_preferences(&state.db, user.id, update)
             .await
             .map_err(AppError::internal)?;
     }
 
-    let (run_id, prefs) = match search::start_search(&state.db, "manual").await {
+    let (run_id, prefs) = match search::start_search(&state.db, user.id, "manual").await {
         Ok(started) => started,
         Err(StartError::AlreadyRunning(id)) => {
-            let mut view = search::run_view(&state.db, id)
+            let mut view = search::run_view(&state.db, id, Some(user.id))
                 .await
                 .map_err(AppError::internal)?
                 .ok_or_else(|| AppError::conflict("A search is already running"))?;
@@ -87,7 +89,7 @@ pub async fn start_search(
         let _ = tokio::time::timeout(wait, handle).await;
     }
 
-    let view = search::run_view(&state.db, run_id)
+    let view = search::run_view(&state.db, run_id, Some(user.id))
         .await
         .map_err(AppError::internal)?
         .ok_or_else(|| AppError::not_found("Search run not found"))?;
@@ -105,9 +107,10 @@ pub struct RunsQuery {
 /// `GET /api/v1/jobs/search/runs` — recent search runs, newest first.
 pub async fn list_runs(
     State(state): State<AppState>,
+    user: CurrentUser,
     Query(query): Query<RunsQuery>,
 ) -> Result<Json<Vec<SearchRunView>>, AppError> {
-    let runs = search::list_run_views_for(&state.db, query.limit.unwrap_or(20), query.profile_id)
+    let runs = search::list_run_views_for(&state.db, user.id, query.limit.unwrap_or(20), query.profile_id)
         .await
         .map_err(AppError::internal)?;
     Ok(Json(runs))
@@ -129,59 +132,64 @@ fn profile_error(error: ProfileError) -> AppError {
 }
 
 /// `GET /api/v1/jobs/search/profiles`
-pub async fn list_profiles(State(state): State<AppState>) -> Result<Json<Vec<SearchProfile>>, AppError> {
-    Ok(Json(profiles::list(&state.db).await.map_err(AppError::internal)?))
+pub async fn list_profiles(State(state): State<AppState>, user: CurrentUser) -> Result<Json<Vec<SearchProfile>>, AppError> {
+    Ok(Json(profiles::list(&state.db, user.id).await.map_err(AppError::internal)?))
 }
 
 /// `POST /api/v1/jobs/search/profiles`
 pub async fn create_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Json(input): Json<ProfileInput>,
 ) -> Result<(StatusCode, Json<SearchProfile>), AppError> {
-    let profile = profiles::create(&state.db, input).await.map_err(profile_error)?;
+    let profile = profiles::create(&state.db, user.id, input).await.map_err(profile_error)?;
     Ok((StatusCode::CREATED, Json(profile)))
 }
 
 /// `GET /api/v1/jobs/search/profiles/{id}`
 pub async fn get_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SearchProfile>, AppError> {
-    Ok(Json(profiles::get(&state.db, id).await.map_err(profile_error)?))
+    Ok(Json(profiles::get(&state.db, user.id, id).await.map_err(profile_error)?))
 }
 
 /// `PUT /api/v1/jobs/search/profiles/{id}` — full replacement of the
 /// editable fields (send the whole profile; omitted fields take defaults).
 pub async fn update_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<SearchProfile>, AppError> {
-    Ok(Json(profiles::update(&state.db, id, input).await.map_err(profile_error)?))
+    Ok(Json(profiles::update(&state.db, user.id, id, input).await.map_err(profile_error)?))
 }
 
 /// `DELETE /api/v1/jobs/search/profiles/{id}` — jobs and run history are kept.
 pub async fn delete_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    profiles::delete(&state.db, id).await.map_err(profile_error)?;
+    profiles::delete(&state.db, user.id, id).await.map_err(profile_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /api/v1/jobs/search/profiles/{id}/duplicate`
 pub async fn duplicate_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<SearchProfile>), AppError> {
-    let profile = profiles::duplicate(&state.db, id).await.map_err(profile_error)?;
+    let profile = profiles::duplicate(&state.db, user.id, id).await.map_err(profile_error)?;
     Ok((StatusCode::CREATED, Json(profile)))
 }
 
 /// `GET /api/v1/jobs/search/profiles/career-defaults` — values inferred from
 /// the career profile (experience years, recent titles, career skills).
-pub async fn career_defaults(State(state): State<AppState>) -> Result<Json<CareerDefaults>, AppError> {
-    Ok(Json(profiles::career_defaults(&state.db).await.map_err(AppError::internal)?))
+pub async fn career_defaults(State(state): State<AppState>, user: CurrentUser) -> Result<Json<CareerDefaults>, AppError> {
+    Ok(Json(profiles::career_defaults(&state.db, user.id).await.map_err(AppError::internal)?))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -195,14 +203,15 @@ pub struct RunProfileRequest {
 /// `202` still running; a search already running is returned with a notice).
 pub async fn run_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<SearchRunView>), AppError> {
     let request: RunProfileRequest = optional_body(&body)?;
-    let (run_id, prefs, criteria) = match profiles::start_run(&state.db, id, "manual").await {
+    let (run_id, prefs, criteria) = match profiles::start_run(&state.db, user.id, id, "manual").await {
         Ok(started) => started,
         Err(ProfileError::Start(StartError::AlreadyRunning(running))) => {
-            let mut view = search::run_view(&state.db, running)
+            let mut view = search::run_view(&state.db, running, Some(user.id))
                 .await
                 .map_err(AppError::internal)?
                 .ok_or_else(|| AppError::conflict("A search is already running"))?;
@@ -217,7 +226,7 @@ pub async fn run_profile(
     if !wait.is_zero() {
         let _ = tokio::time::timeout(wait, handle).await;
     }
-    let view = search::run_view(&state.db, run_id)
+    let view = search::run_view(&state.db, run_id, Some(user.id))
         .await
         .map_err(AppError::internal)?
         .ok_or_else(|| AppError::not_found("Search run not found"))?;
@@ -226,8 +235,8 @@ pub async fn run_profile(
 }
 
 /// `GET /api/v1/jobs/search/runs/latest`
-pub async fn latest_run(State(state): State<AppState>) -> Result<Json<SearchRunView>, AppError> {
-    search::list_run_views(&state.db, 1)
+pub async fn latest_run(State(state): State<AppState>, user: CurrentUser) -> Result<Json<SearchRunView>, AppError> {
+    search::list_run_views(&state.db, user.id, 1)
         .await
         .map_err(AppError::internal)?
         .into_iter()
@@ -239,9 +248,10 @@ pub async fn latest_run(State(state): State<AppState>) -> Result<Json<SearchRunV
 /// `GET /api/v1/jobs/search/runs/{id}`
 pub async fn get_run(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SearchRunView>, AppError> {
-    search::run_view(&state.db, id)
+    search::run_view(&state.db, id, Some(user.id))
         .await
         .map_err(AppError::internal)?
         .map(Json)
@@ -251,8 +261,9 @@ pub async fn get_run(
 /// `GET /api/v1/jobs/search/preferences`
 pub async fn get_preferences(
     State(state): State<AppState>,
+    user: CurrentUser,
 ) -> Result<Json<SearchPreferences>, AppError> {
-    let prefs = search::load_preferences(&state.db)
+    let prefs = search::load_preferences(&state.db, user.id)
         .await
         .map_err(AppError::internal)?;
     Ok(Json(prefs))
@@ -262,10 +273,11 @@ pub async fn get_preferences(
 /// keep their value.
 pub async fn update_preferences(
     State(state): State<AppState>,
+    user: CurrentUser,
     Json(update): Json<PreferencesUpdate>,
 ) -> Result<Json<SearchPreferences>, AppError> {
     search::validate_update(&update).map_err(AppError::bad_request)?;
-    let prefs = search::update_preferences(&state.db, update)
+    let prefs = search::update_preferences(&state.db, user.id, update)
         .await
         .map_err(AppError::internal)?;
     Ok(Json(prefs))
@@ -274,5 +286,17 @@ pub async fn update_preferences(
 /// `GET /api/v1/ai/status` — Ollama reachability and configured model.
 pub async fn ai_status() -> Json<ollama::OllamaStatus> {
     let config = ollama::config();
+    if crate::ai::workers_mode() {
+        // Workers mode: the backend itself may have no Ollama; report
+        // whether an eligible worker is online instead.
+        let available = crate::ai::ai_available().await;
+        let mut status = ollama::status(None).await;
+        status.configured = config.is_some();
+        status.model = config.map(|c| c.model);
+        status.reachable = available;
+        status.model_available = Some(available);
+        status.error = (!available).then(|| "No AI worker is online; AI work waits in the queue.".to_string());
+        return Json(status);
+    }
     Json(ollama::status(config.as_ref()).await)
 }

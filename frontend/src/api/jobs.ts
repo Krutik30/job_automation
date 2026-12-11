@@ -1,5 +1,5 @@
 
-const API='/api/v1'
+import { API_BASE as API, authFetch } from './config'
 export type JobStatus='new'|'awaiting_review'|'reviewed'|'shortlisted'|'rejected'|'applied'
 /** Stored lifecycle values: not_requested = not analyzed, pending = queued, running = analyzing. */
 export type AnalysisStatus='not_requested'|'pending'|'running'|'completed'|'failed'
@@ -18,6 +18,9 @@ export interface Job {
  analysis_requested_at?:string|null; analysis_started_at?:string|null; analysis_finished_at?:string|null;
  freshness?:Freshness; freshness_reason?:string; first_seen_at?:string; last_seen_at?:string|null; last_verified_at?:string|null;
  reposted_at?:string|null; lifecycle_override?:string|null; source_count?:number; fit_confidence?:string|null;
+ // Milestone 3 (list rows)
+ expires_at?:string|null; experience_min?:number|null; experience_max?:number|null; required_skills?:string[]|null;
+ profile_names?:string[]|null; match_tier?:number;
 }
 export interface EvidenceRef { kind:string; id?:string|null; label:string }
 /** Legacy (pre-Milestone 2) Ollama match result. */
@@ -63,7 +66,7 @@ export interface AnalysisStatusView {
  job_id:string; status:AnalysisStatus; label:string; error?:string|null; attempts:number; trigger?:string|null;
  requested_at?:string|null; started_at?:string|null; finished_at?:string|null; elapsed_seconds?:number|null;
  timeout_seconds?:number|null; queue_position?:number|null; worker_active:boolean; ai_configured:boolean; model?:string|null;
- has_result:boolean; method?:string|null; result_model?:string|null; result_updated_at?:string|null; poll_after_ms:number;
+ has_result:boolean; waiting_for_worker?:boolean; method?:string|null; result_model?:string|null; result_updated_at?:string|null; poll_after_ms:number;
 }
 export interface FreshnessView {
  state:Freshness; reason:string; first_seen_at:string; last_seen_at?:string|null; last_verified_at?:string|null;
@@ -126,7 +129,7 @@ export interface AiStatus {
 /** Shared JSON request helper (also used by api/sources.ts). */
 export async function request<T>(path:string, options?:RequestInit):Promise<T>{
  let response:Response
- try{response=await fetch(`${API}${path}`,{...options,headers:{...(options?.body?{'Content-Type':'application/json'}:{}),...options?.headers}})}
+ try{response=await authFetch(`${API}${path}`,{...options,headers:{...(options?.body?{'Content-Type':'application/json'}:{}),...options?.headers}})}
  catch{throw new Error('Could not reach the backend. Check that it is running, then try again.')}
  if(!response.ok){let message=`Request failed (${response.status})`;try{const d=await response.json();message=d.message||d.error||message}catch{/* keep HTTP message */};throw new Error(message)}
  if(response.status===204)return undefined as T

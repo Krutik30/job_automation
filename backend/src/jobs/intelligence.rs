@@ -57,10 +57,11 @@ pub struct FitContext {
 }
 
 impl FitContext {
-    pub async fn load(pool: &PgPool) -> Result<Self, sqlx::Error> {
+    /// Career data of the job's owner only.
+    pub async fn load(pool: &PgPool, user_id: Uuid) -> Result<Self, sqlx::Error> {
         Ok(Self {
-            candidate: fit::load_candidate(pool).await?,
-            learning: fit::load_learning_skills(pool).await?,
+            candidate: fit::load_candidate(pool, user_id).await?,
+            learning: fit::load_learning_skills(pool, user_id).await?,
         })
     }
 }
@@ -314,12 +315,14 @@ pub async fn request_analysis(pool: &PgPool, job_id: Uuid) -> Result<Option<Stri
 }
 
 /// Queue every failed analysis again. Returns how many were queued.
-pub async fn retry_failed(pool: &PgPool) -> Result<u64, sqlx::Error> {
+/// Re-queue the user's failed analyses.
+pub async fn retry_failed(pool: &PgPool, user_id: Uuid) -> Result<u64, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE jobs SET analysis_status = 'pending', analysis_trigger = 'manual', analysis_requested_at = NOW(),
                 analysis_error = NULL, analysis_attempts = 0, analysis_started_at = NULL, analysis_finished_at = NULL
-         WHERE analysis_status = 'failed'",
+         WHERE analysis_status = 'failed' AND user_id = $1",
     )
+    .bind(user_id)
     .execute(pool)
     .await?;
     Ok(result.rows_affected())
@@ -350,6 +353,9 @@ pub struct AnalysisStatusView {
     pub status: String,
     /// Not analyzed | Queued | Analyzing | Completed | Failed
     pub label: &'static str,
+    /// Queued, but no AI worker is online (workers mode). The job keeps its
+    /// place and runs when a worker connects.
+    pub waiting_for_worker: bool,
     pub error: Option<String>,
     pub attempts: i32,
     /// manual | search | recovery
@@ -410,7 +416,13 @@ pub async fn status_view(pool: &PgPool, job_id: Uuid) -> Result<Option<AnalysisS
     let Some(row) = sqlx::query_as::<_, StatusRow>(&sql).bind(job_id).fetch_optional(pool).await? else {
         return Ok(None);
     };
-    Ok(Some(view_from(row, Utc::now())))
+    let mut view = view_from(row, Utc::now());
+    // Workers mode: tell the UI the analysis is waiting for a worker.
+    if view.status == "pending" && crate::ai::workers_mode() && !crate::ai::ai_available().await {
+        view.waiting_for_worker = true;
+        view.label = "Waiting for an AI worker";
+    }
+    Ok(Some(view))
 }
 
 fn view_from(row: StatusRow, now: DateTime<Utc>) -> AnalysisStatusView {
@@ -442,6 +454,7 @@ fn view_from(row: StatusRow, now: DateTime<Utc>) -> AnalysisStatusView {
         method: row.method,
         result_model: row.model,
         result_updated_at: row.result_updated_at,
+        waiting_for_worker: false,
     }
 }
 

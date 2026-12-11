@@ -106,12 +106,14 @@ pub struct MasterProfile {
     pub evidence: Vec<EvidenceRecord>,
 }
 
-pub async fn load(pool: &PgPool) -> Result<MasterProfile, sqlx::Error> {
+/// One user's master profile (never another user's: Milestone 5.1).
+pub async fn load(pool: &PgPool, user_id: Uuid) -> Result<MasterProfile, sqlx::Error> {
     let profile = sqlx::query_as::<_, ProfileRecord>(
         "SELECT id, full_name, email, headline, professional_summary, phone, location,
                 linkedin_url, github_url, portfolio_url
-         FROM user_profiles ORDER BY created_at LIMIT 1",
+         FROM user_profiles WHERE user_id = $1",
     )
+    .bind(user_id)
     .fetch_optional(pool)
     .await?;
     let Some(profile) = profile else {

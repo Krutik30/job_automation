@@ -50,16 +50,17 @@ impl OllamaConfig {
     }
 }
 
+/// Runtime setting (Operations → Configuration override, else environment).
 fn env_trimmed(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    crate::config::settings::get(key)
 }
 
 /// `None` when `OLLAMA_MODEL` is not set: AI analysis is then disabled and
 /// jobs stay `pending`.
 pub fn config() -> Option<OllamaConfig> {
+    if !crate::config::settings::get_bool("AI_ENABLED", true) {
+        return None;
+    }
     let model = env_trimmed("OLLAMA_MODEL")?;
     let base = env_trimmed("OLLAMA_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
     let mut cfg = OllamaConfig::new(&base, &model);
@@ -186,30 +187,43 @@ async fn chat(
     num_predict: Option<u32>,
 ) -> Result<String, OllamaError> {
     let body = chat_body(cfg, system, user, schema, num_predict);
-    let response = client()
-        .post(format!("{}/api/chat", cfg.base_url))
-        .timeout(cfg.timeout)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| request_error(cfg, &e))?;
+    // Milestone 5: in `AI_EXECUTION=workers` mode the same request body is
+    // executed by a remote worker (Oracle or Windows) through the backend's
+    // task leases; the response is handled identically below.
+    let (status, payload) = if crate::ai::workers_mode() {
+        match crate::ai::dispatch(body).await {
+            Ok(result) => result,
+            Err(crate::ai::DispatchError::Unavailable(m)) | Err(crate::ai::DispatchError::Failed(m)) => {
+                return Err(OllamaError::Unavailable(m));
+            }
+            Err(crate::ai::DispatchError::Timeout(m)) => return Err(OllamaError::Timeout(m)),
+        }
+    } else {
+        let response = client()
+            .post(format!("{}/api/chat", cfg.base_url))
+            .timeout(cfg.timeout)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| request_error(cfg, &e))?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(|e| request_error(cfg, &e))?;
+        let payload: Value = serde_json::from_str(&text).map_err(|_| {
+            OllamaError::BadResponse(format!(
+                "Ollama returned HTTP {status} with a non-JSON body: {}",
+                truncate(&text, 200)
+            ))
+        })?;
+        (status, payload)
+    };
 
-    let status = response.status();
-    let text = response.text().await.map_err(|e| request_error(cfg, &e))?;
-    let payload: Value = serde_json::from_str(&text).map_err(|_| {
-        OllamaError::BadResponse(format!(
-            "Ollama returned HTTP {status} with a non-JSON body: {}",
-            truncate(&text, 200)
-        ))
-    })?;
-
-    if !status.is_success() {
+    if !(200..300).contains(&status) {
         let message = payload
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("unknown error")
             .to_string();
-        if status.as_u16() == 404 || message.to_lowercase().contains("not found") {
+        if status == 404 || message.to_lowercase().contains("not found") {
             return Err(OllamaError::ModelMissing(format!(
                 "Model '{}' is not available in Ollama ({message}). Run: ollama pull {}",
                 cfg.model, cfg.model

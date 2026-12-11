@@ -28,6 +28,35 @@ extractor (400/415/422, **plain-text body, not the JSON format above**).
 Career-record endpoints accept `serde_json::Value`, so a wrong value *type*
 there surfaces as a 500 from PostgreSQL.
 
+## 1a. Authentication (Milestone 5.1)
+
+Every endpoint except those marked *public* needs the `jsos_session` cookie
+(`fetch(..., { credentials: 'include' })`). POST, PUT, PATCH and DELETE also
+need `X-CSRF-Token: <csrf_token from login or /auth/me>`. Missing session →
+401; bad CSRF or non-admin on an admin route → 403. User data is always
+scoped to the caller, and another user's ids answer 404.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/auth/setup-status` | *public* — `{needs_setup, setup_enabled}` |
+| POST | `/auth/setup` | *public, one-time* — `{setup_token, email, display_name?, password}` → 201, sets cookie, `{user, csrf_token}` |
+| POST | `/auth/login` | *public* — `{email, password}` → sets cookie, `{user, csrf_token, session_expires_at}`; generic 401; rate limited (429) |
+| POST | `/auth/logout` | revokes this session, clears cookie |
+| POST | `/auth/logout-all` | revokes all of the caller's sessions |
+| GET | `/auth/me` | `{user, csrf_token}` |
+| POST | `/auth/password` | `{current_password, new_password}` → 204; other sessions revoked |
+| GET / DELETE | `/auth/sessions`, `/auth/sessions/{id}` | own sessions only |
+| POST | `/auth/reset` | *public* — `{token, new_password}`; single use, 60 min |
+| GET / PUT | `/account/settings` | `{auto_prepare_on_interest: bool \| null}` |
+| GET / POST | `/admin/users` | admin — list / create `{email, display_name?, password, role}` (temporary password) |
+| PUT | `/admin/users/{id}` | admin — `{display_name?, email?, role?, enabled?}`; last admin protected |
+| POST | `/admin/users/{id}/reset` | admin — `{token, expires_at}` shown once |
+| POST | `/admin/users/{id}/revoke-sessions` | admin |
+| GET | `/config` | admin — settings (value, source, editable, restart_required, secret masked), AI settings, workers, providers, system |
+| PUT | `/config/{key}` | admin — `{value: string \| null}`; validated; infrastructure keys → 400 |
+| POST | `/ai/workers` | admin — `{id, kind}` → `{secret}` shown once |
+| DELETE | `/ai/workers/{id}/credentials` | admin — revoke a provisioned worker |
+
 ## 2. Health
 
 | Method | Path | Response |

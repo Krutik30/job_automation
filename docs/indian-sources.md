@@ -30,9 +30,20 @@ automated fetches during evaluation; re-check them if a site publishes an API.
 and exposes structured data) or add it manually. The app never fetches these
 sites on its own.
 
+## Milestone 3 additions
+
+| Provider | Status |
+|---|---|
+| Adzuna (India-wide API) | Integrated — credentials required (`ADZUNA_APP_ID`, `ADZUNA_APP_KEY`) |
+| Jooble (India-wide API) | Integrated — credentials required (`JOOBLE_API_KEY`) |
+| Careerjet | Provider pending (partner key; per-request end-user IP/user agent; docs not verifiable) |
+| Youth4work | Provider pending (public tools API; schema/terms not verifiable) |
+
+Details: [automated-discovery.md](automated-discovery.md).
+
 ## What is integrated for India
 
-There is no Indian aggregator with permitted access. India coverage comes
+Besides the Adzuna and Jooble APIs above (free keys), India coverage comes
 from **company careers boards** whose vendors publish documented,
 unauthenticated job APIs:
 

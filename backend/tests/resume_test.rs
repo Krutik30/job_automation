@@ -7,6 +7,8 @@
 //!   `health_test.rs`); they are skipped when it is not set. They create a
 //!   temporary job (source `resume-test`) and remove everything afterwards.
 
+mod common;
+
 use std::{sync::Arc, time::Duration};
 
 use axum::{Json, Router, extract::State, routing::post};
@@ -365,48 +367,37 @@ async fn without_ollama_config_resume_is_built_from_records() {
 // Database-backed: versioning + Job Inbox regression (skipped without DB)
 // ---------------------------------------------------------------------------
 
-async fn db() -> Option<sqlx::PgPool> {
-    dotenvy::dotenv().ok();
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let pool = sqlx::PgPool::connect(&url).await.expect("Database connection failed");
-    job_search_os_backend::infrastructure::database::run_migrations(&pool).await.expect("migrations");
-    Some(pool)
-}
+use common::db;
 
-async fn temp_job(pool: &sqlx::PgPool, tag: &str) -> Uuid {
+async fn temp_job(pool: &sqlx::PgPool, owner: Uuid, tag: &str) -> Uuid {
     sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO jobs (company, title, source, source_job_id, fingerprint, description)
-         VALUES ('Resume Test Co', $1, 'resume-test', $2, $3, $4) RETURNING id",
+        "INSERT INTO jobs (company, title, source, source_job_id, fingerprint, description, user_id)
+         VALUES ('Resume Test Co', $1, 'resume-test', $2, $3, $4, $5) RETURNING id",
     )
     .bind(format!("Test Role {tag}"))
     .bind(format!("{tag}-{}", Uuid::new_v4()))
     .bind(format!("resume test co|test role {tag}"))
     .bind(JD_TEXT)
+    .bind(owner)
     .fetch_one(pool)
     .await
     .unwrap()
 }
 
-async fn insert_version(pool: &sqlx::PgPool, job_id: Uuid, number: i32, content: &ResumeContent) -> Uuid {
+async fn insert_version(pool: &sqlx::PgPool, owner: Uuid, job_id: Uuid, number: i32, content: &ResumeContent) -> Uuid {
     let jd = json!({ "target_role": "Test", "required_skills": ["Rust"] });
     sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO resume_versions (job_id, job_title, job_company, version_number, jd_analysis, story, content, status)
-         VALUES ($1, 'Test Role', 'Resume Test Co', $2, $3, '{}'::jsonb, $4, 'draft') RETURNING id",
+        "INSERT INTO resume_versions (job_id, job_title, job_company, version_number, jd_analysis, story, content, status, user_id)
+         VALUES ($1, 'Test Role', 'Resume Test Co', $2, $3, '{}'::jsonb, $4, 'draft', $5) RETURNING id",
     )
     .bind(job_id)
     .bind(number)
     .bind(jd)
     .bind(json!(content))
+    .bind(owner)
     .fetch_one(pool)
     .await
     .unwrap()
-}
-
-async fn cleanup(pool: &sqlx::PgPool, jobs: &[Uuid]) {
-    for job in jobs {
-        sqlx::query("DELETE FROM resume_versions WHERE job_id = $1").bind(job).execute(pool).await.unwrap();
-        sqlx::query("DELETE FROM jobs WHERE id = $1").bind(job).execute(pool).await.unwrap();
-    }
 }
 
 #[tokio::test]
@@ -417,57 +408,60 @@ async fn resume_versions_are_per_job_and_approved_versions_are_read_only() {
     };
     let p = profile();
     let content = generate::generate(None, &job(), &p, &|_| {}).await.content;
-    let job_a = temp_job(&pool, "a").await;
-    let job_b = temp_job(&pool, "b").await;
+    let owner = common::user(&pool, "user").await;
+    let stranger = common::user(&pool, "user").await;
+    let u = owner.id;
+    let job_a = temp_job(&pool, u, "a").await;
+    let job_b = temp_job(&pool, u, "b").await;
 
-    let v1 = insert_version(&pool, job_a, 1, &content).await;
-    let v2 = insert_version(&pool, job_a, 2, &content).await;
-    let other = insert_version(&pool, job_b, 1, &content).await;
+    let v1 = insert_version(&pool, u, job_a, 1, &content).await;
+    let v2 = insert_version(&pool, u, job_a, 2, &content).await;
+    let other = insert_version(&pool, u, job_b, 1, &content).await;
 
-    let approved = store::approve(&pool, v1).await.unwrap();
+    // Another user can neither read nor change these versions (no IDOR).
+    assert!(matches!(store::get(&pool, stranger.id, v1).await, Err(store::StoreError::NotFound(_))));
+    assert!(matches!(store::approve(&pool, stranger.id, v1).await, Err(store::StoreError::NotFound(_))));
+    assert!(store::list(&pool, stranger.id, Some(job_a)).await.ok().unwrap().is_empty());
+
+    let approved = store::approve(&pool, u, v1).await.ok().unwrap();
     assert_eq!(approved.status, "approved");
     assert!(approved.approved_at.is_some());
     // Approved versions are read-only.
-    let err = store::save_content(&pool, v1, content.clone()).await.unwrap_err();
+    let err = store::save_content(&pool, u, v1, content.clone()).await.err().unwrap();
     assert!(matches!(err, store::StoreError::ReadOnly));
 
     // Editable copy gets the next version number for the same job.
-    let copy = store::duplicate(&pool, v1).await.unwrap();
+    let copy = store::duplicate(&pool, u, v1).await.ok().unwrap();
     assert_eq!(copy.version_number, 3);
     assert_eq!(copy.parent_version_id, Some(v1));
     assert_eq!(copy.status, "draft");
 
     // Approving another version supersedes v1 only for this job.
-    store::approve(&pool, v2).await.unwrap();
-    assert_eq!(store::get(&pool, v1).await.unwrap().status, "superseded");
-    assert_eq!(store::get(&pool, other).await.unwrap().status, "draft");
+    store::approve(&pool, u, v2).await.ok().unwrap();
+    assert_eq!(store::get(&pool, u, v1).await.ok().unwrap().status, "superseded");
+    assert_eq!(store::get(&pool, u, other).await.ok().unwrap().status, "draft");
 
-    let a_versions = store::list(&pool, Some(job_a)).await.unwrap();
+    let a_versions = store::list(&pool, u, Some(job_a)).await.ok().unwrap();
     assert_eq!(a_versions.len(), 3);
     assert!(a_versions.iter().all(|v| v.job_id == Some(job_a)));
-    assert_eq!(store::list(&pool, Some(job_b)).await.unwrap().len(), 1);
+    assert_eq!(store::list(&pool, u, Some(job_b)).await.ok().unwrap().len(), 1);
 
-    cleanup(&pool, &[job_a, job_b]).await;
+    common::remove(&pool, owner.id).await;
+    common::remove(&pool, stranger.id).await;
 }
 
 #[tokio::test]
 async fn job_inbox_still_lists_jobs() {
-    use axum::{body::Body, http::{Request, StatusCode}};
-    use job_search_os_backend::{config::AppConfig, create_router, state::AppState};
-    use tower::ServiceExt;
+    use axum::http::StatusCode;
 
     let Some(pool) = db().await else {
         eprintln!("DATABASE_URL not set; skipping");
         return;
     };
-    let job_id = temp_job(&pool, "inbox").await;
-    let config = AppConfig { app_name: "test".into(), host: "127.0.0.1".into(), port: 3000, environment: "test".into() };
-    let app = create_router(AppState::new(config, pool.clone()));
-    let response = app
-        .clone()
-        .oneshot(Request::builder().uri("/api/v1/jobs?limit=500").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let owner = common::user(&pool, "user").await;
+    let job_id = temp_job(&pool, owner.id, "inbox").await;
+    let app = common::app(&pool);
+    let response = common::send(&app, common::request(Some(&owner), "GET", "/api/v1/jobs?limit=500", None, false)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(response.into_body(), 10 * 1024 * 1024).await.unwrap();
     let jobs: Value = serde_json::from_slice(&bytes).unwrap();
@@ -475,10 +469,8 @@ async fn job_inbox_still_lists_jobs() {
     assert!(row.get("analysis_status").is_some());
     assert!(row.get("fit_score").is_some());
 
-    let response = app
-        .oneshot(Request::builder().uri(format!("/api/v1/resume/versions?job_id={job_id}")).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let uri = format!("/api/v1/resume/versions?job_id={job_id}");
+    let response = common::send(&app, common::request(Some(&owner), "GET", &uri, None, false)).await;
     assert_eq!(response.status(), StatusCode::OK);
-    cleanup(&pool, &[job_id]).await;
+    common::remove(&pool, owner.id).await;
 }

@@ -60,15 +60,24 @@ pub fn analysis_worker_active() -> bool {
 }
 
 fn max_search_analyses() -> usize {
-    std::env::var("OLLAMA_MAX_ANALYSES_PER_RUN")
-        .ok()
+    crate::config::settings::get("OLLAMA_MAX_ANALYSES_PER_RUN")
         .and_then(|v| v.trim().parse::<usize>().ok())
         .map(|v| v.clamp(1, 1000))
         .unwrap_or(DEFAULT_MAX_SEARCH_ANALYSES)
 }
 
+/// `ANALYSIS_RULES_PRESCORE` (default true): score search jobs beyond
+/// `OLLAMA_MAX_ANALYSES_PER_RUN` with rules only instead of leaving them queued.
+fn rules_prescore() -> bool {
+    crate::config::settings::get_bool("ANALYSIS_RULES_PRESCORE", true)
+}
+
 /// Longest one job may take before it is failed.
 pub fn hard_limit() -> Duration {
+    if crate::ai::workers_mode() && ollama::config().is_some() {
+        // Queue wait + every attempt on a remote worker.
+        return crate::ai::dispatch_limit() + HARD_LIMIT_MARGIN;
+    }
     match ollama::config() {
         Some(cfg) => cfg.timeout + HARD_LIMIT_MARGIN,
         None => RULES_ONLY_LIMIT,
@@ -89,6 +98,11 @@ async fn has_priority_pending(pool: &PgPool) -> Result<bool, sqlx::Error> {
 /// Start the worker if it is not running. With `run_id`, progress of
 /// search-queued jobs is attributed to that search run from now on.
 pub async fn spawn_analysis(pool: PgPool, run_id: Option<Uuid>) {
+    // Analysis runs only on the leader instance; elsewhere the job stays
+    // pending and the leader's watchdog picks it up within 30 seconds.
+    if !crate::infrastructure::leader::is_leader() {
+        return;
+    }
     let previous = match run_id {
         Some(id) => CURRENT_RUN.lock().ok().and_then(|mut guard| guard.replace(id)),
         None => None,
@@ -153,6 +167,16 @@ async fn bump_run(pool: &PgPool, failed: bool) {
 
 /// Decide once per pass whether the Ollama step can run.
 async fn ai_mode() -> AiMode {
+    // Workers mode: AI is available when an eligible worker is online and
+    // processing is not paused; otherwise work waits (never lost).
+    if crate::ai::workers_mode() {
+        let Some(cfg) = ollama::config() else { return AiMode::NotConfigured };
+        return if crate::ai::ai_available().await {
+            AiMode::Ready(cfg)
+        } else {
+            AiMode::Unavailable("Waiting for an AI worker to come online".into())
+        };
+    }
     let Some(cfg) = ollama::config() else {
         return AiMode::NotConfigured;
     };
@@ -166,31 +190,37 @@ async fn ai_mode() -> AiMode {
 
 async fn analysis_pass(pool: &PgPool) -> PassOutcome {
     let ai = ai_mode().await;
-    let ctx = match FitContext::load(pool).await {
-        Ok(ctx) => ctx,
-        Err(error) => {
-            return PassOutcome { state: "stopped", message: Some(format!("Could not load your career profile: {error}")) };
-        }
-    };
+    // Career data is loaded per job OWNER (Milestone 5.1): a job is only
+    // ever compared with its own user's profile.
+    let mut contexts: std::collections::HashMap<Uuid, FitContext> = std::collections::HashMap::new();
     let limit = hard_limit();
     let max_search = max_search_analyses();
     let mut search_done = 0usize;
     let mut attempted: Vec<Uuid> = Vec::new();
     let (mut analyzed, mut failed) = (0usize, 0usize);
 
+    let prescore = rules_prescore();
+    let rules_mode = AiMode::NotConfigured;
+    // Workers mode with no worker online: manual/recovery analyses stay
+    // queued (they wait for a worker); search jobs get the rules score now
+    // and are upgraded later by the AI backfill.
+    let waiting = crate::ai::workers_mode() && matches!(ai, AiMode::Unavailable(_));
     loop {
         let allow_search = search_done < max_search;
-        let next = sqlx::query_as::<_, (Uuid, Option<String>)>(&format!(
-            "SELECT id, analysis_trigger FROM jobs
-             WHERE analysis_status = 'pending' AND NOT (id = ANY($1)) AND ({PRIORITY} OR $2)
+        let next = sqlx::query_as::<_, (Uuid, Option<String>, Uuid)>(&format!(
+            "SELECT id, analysis_trigger, user_id FROM jobs
+             WHERE analysis_status = 'pending' AND user_id IS NOT NULL
+               AND NOT (id = ANY($1)) AND ({PRIORITY} OR $2)
+               AND NOT ($3 AND {PRIORITY})
              ORDER BY {PRIORITY} DESC, analysis_requested_at ASC NULLS LAST, created_at ASC
              LIMIT 1"
         ))
         .bind(&attempted)
-        .bind(allow_search)
+        .bind(allow_search || prescore || waiting)
+        .bind(waiting)
         .fetch_optional(pool)
         .await;
-        let (job_id, trigger) = match next {
+        let (job_id, trigger, owner) = match next {
             Ok(Some(row)) => row,
             Ok(None) => break,
             Err(error) => return PassOutcome { state: "stopped", message: Some(format!("Database error: {error}")) },
@@ -198,6 +228,18 @@ async fn analysis_pass(pool: &PgPool) -> PassOutcome {
         attempted.push(job_id);
         let trigger = trigger.unwrap_or_else(|| "search".into());
         let is_search = trigger == "search";
+        if let std::collections::hash_map::Entry::Vacant(slot) = contexts.entry(owner) {
+            match FitContext::load(pool, owner).await {
+                Ok(ctx) => {
+                    slot.insert(ctx);
+                }
+                Err(error) => {
+                    tracing::warn!(%job_id, %error, "Could not load the job owner's career profile; skipped");
+                    continue;
+                }
+            }
+        }
+        let Some(ctx) = contexts.get(&owner) else { continue };
 
         // Atomic claim: only a pending job becomes running.
         let claimed = sqlx::query(
@@ -213,11 +255,22 @@ async fn analysis_pass(pool: &PgPool) -> PassOutcome {
             Ok(_) => continue,
             Err(error) => return PassOutcome { state: "stopped", message: Some(format!("Database error: {error}")) },
         }
-        if is_search {
+        // Beyond the per-pass AI cap, search jobs get a rules-only score
+        // (deterministic Job Fit, no model call) so every discovered job can
+        // be ranked; "Analyze" later refines it with AI.
+        let rules_only = is_search && (!allow_search || waiting);
+        if is_search && allow_search {
             search_done += 1;
         }
+        let mode = if rules_only { &rules_mode } else { &ai };
 
-        let result = tokio::time::timeout(limit, intelligence::analyze_and_store(pool, &ai, &ctx, job_id, &trigger)).await;
+        // Tag model calls for routing/priority on the operations page.
+        let call = crate::ai::CallContext { purpose: "jd_analysis", priority: if is_search { 0 } else { 10 }, job_id: Some(job_id), user_id: Some(owner) };
+        let result = tokio::time::timeout(
+            limit,
+            crate::ai::with_context(call, intelligence::analyze_and_store(pool, mode, ctx, job_id, &trigger)),
+        )
+        .await;
         let ok = match result {
             Ok(Ok(outcome)) if outcome.missing => continue,
             Ok(Ok(outcome)) => outcome.ai_error.is_none(),
@@ -333,8 +386,52 @@ pub async fn watchdog_tick(pool: &PgPool) -> Result<u64, sqlx::Error> {
     }
     if !analysis_worker_active() && has_priority_pending(pool).await? {
         spawn_analysis(pool.clone(), None).await;
+    } else if !analysis_worker_active() && queue_backfill(pool).await? > 0 {
+        spawn_analysis(pool.clone(), None).await;
     }
     Ok(handled)
+}
+
+/// Jobs re-queued per idle watchdog tick for AI backfill (≤ the per-pass AI cap).
+const BACKFILL_BATCH: i64 = 10;
+
+/// AI backfill (Milestone 4): when nothing is queued and Ollama is
+/// configured, re-queue a small batch of discovered jobs that only have a
+/// rules-only pre-score, newest first, so every job eventually gets the
+/// AI-assisted JD analysis. Each job is upgraded at most once
+/// (`analysis_attempts < 2`); unchanged descriptions reuse stored AI
+/// extractions (`jd_extract` input hash). Disable with
+/// `ANALYSIS_AI_BACKFILL=false`.
+async fn queue_backfill(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let enabled = crate::config::settings::get_bool("ANALYSIS_AI_BACKFILL", true);
+    if !enabled || !crate::ai::ai_available().await {
+        return Ok(0);
+    }
+    let pending = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM jobs WHERE analysis_status IN ('pending', 'running'))")
+        .fetch_one(pool)
+        .await?;
+    if pending {
+        return Ok(0);
+    }
+    let queued = sqlx::query(
+        "UPDATE jobs SET analysis_status = 'pending', analysis_trigger = 'search',
+                analysis_requested_at = NOW(), analysis_error = NULL
+         WHERE id IN (
+             SELECT j.id FROM jobs j JOIN job_analyses a ON a.job_id = j.id
+             WHERE j.analysis_status = 'completed' AND a.method = 'rules'
+               AND j.analysis_attempts < 2 AND j.status <> 'rejected'
+               AND char_length(j.description) >= 80
+             ORDER BY j.first_seen_at DESC
+             LIMIT $1)",
+    )
+    .bind(BACKFILL_BATCH)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if queued > 0 {
+        tracing::info!(queued, "Queued rules-only jobs for AI analysis backfill");
+    }
+    Ok(queued)
 }
 
 /// Run [`watchdog_tick`] every 30 seconds while the backend runs. The first
@@ -344,6 +441,13 @@ pub fn spawn_watchdog(pool: PgPool) {
         let mut interval = tokio::time::interval(WATCHDOG_INTERVAL);
         loop {
             interval.tick().await;
+            if !crate::infrastructure::leader::is_leader() {
+                continue;
+            }
+            // Expired worker leases go back to the queue (Milestone 5).
+            if let Err(error) = crate::ai::recover(&pool).await {
+                tracing::warn!(%error, "AI task recovery failed");
+            }
             if let Err(error) = watchdog_tick(&pool).await {
                 tracing::warn!(%error, "Analysis watchdog check failed");
             }

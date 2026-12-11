@@ -85,3 +85,7 @@
   .ws-actions select { grid-column: 1 / -1; }
   .ws-actions .jobs-primary, .ws-actions .jobs-apply { grid-column: span 1; }
 }
+
+/* Docked in the Discover page (right column). */
+.ws.ws-docked { width: 100%; height: 100%; box-shadow: none; border-left: 1px solid var(--border, #e6e9f0); }
+.ws.ws-docked .ws-head { padding-top: 16px; }

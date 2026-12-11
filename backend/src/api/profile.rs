@@ -3,6 +3,7 @@ use sqlx::Error as SqlxError;
 use uuid::Uuid;
 
 use crate::{
+    auth::CurrentUser,
     errors::app_error::AppError,
     profile::{ProfileInput, UserProfile},
     state::AppState,
@@ -10,9 +11,11 @@ use crate::{
 
 pub async fn get_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
 ) -> Result<Json<Option<UserProfile>>, AppError> {
     let profile =
-        sqlx::query_as::<_, UserProfile>("SELECT * FROM user_profiles ORDER BY created_at LIMIT 1")
+        sqlx::query_as::<_, UserProfile>("SELECT * FROM user_profiles WHERE user_id = $1")
+            .bind(user.id)
             .fetch_optional(&state.db)
             .await
             .map_err(AppError::internal)?;
@@ -22,6 +25,7 @@ pub async fn get_profile(
 
 pub async fn create_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Json(input): Json<ProfileInput>,
 ) -> Result<(StatusCode, Json<UserProfile>), AppError> {
     input.validate().map_err(AppError::bad_request)?;
@@ -33,9 +37,9 @@ pub async fn create_profile(
         INSERT INTO user_profiles (
             id, full_name, email, headline,
             professional_summary, phone, location,
-            linkedin_url, github_url, portfolio_url
+            linkedin_url, github_url, portfolio_url, user_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         RETURNING *
         "#,
     )
@@ -49,6 +53,7 @@ pub async fn create_profile(
     .bind(clean(input.linkedin_url))
     .bind(clean(input.github_url))
     .bind(clean(input.portfolio_url))
+    .bind(user.id)
     .fetch_one(&state.db)
     .await;
 
@@ -63,6 +68,7 @@ pub async fn create_profile(
 
 pub async fn update_profile(
     State(state): State<AppState>,
+    user: CurrentUser,
     Json(input): Json<ProfileInput>,
 ) -> Result<Json<UserProfile>, AppError> {
     input.validate().map_err(AppError::bad_request)?;
@@ -81,11 +87,7 @@ pub async fn update_profile(
             github_url = $8,
             portfolio_url = $9,
             updated_at = NOW()
-        WHERE id = (
-            SELECT id FROM user_profiles
-            ORDER BY created_at
-            LIMIT 1
-        )
+        WHERE user_id = $10
         RETURNING *
         "#,
     )
@@ -98,6 +100,7 @@ pub async fn update_profile(
     .bind(clean(input.linkedin_url))
     .bind(clean(input.github_url))
     .bind(clean(input.portfolio_url))
+    .bind(user.id)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::internal)?;

@@ -2,6 +2,8 @@
 name = "job-search-os-backend"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` keeps starting the backend; the AI worker is `cargo run --bin ai_worker`.
+default-run = "job-search-os-backend"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -22,3 +24,6 @@ chrono = { version = "0.4", features = ["serde"] }
 flate2 = "1"
 crc32fast = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
+# Milestone 5.1: password hashing (Argon2id) and token hashing (SHA-256).
+argon2 = "0.5"
+sha2 = "0.10"

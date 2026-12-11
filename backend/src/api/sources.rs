@@ -9,6 +9,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    auth::AdminUser,
     errors::app_error::AppError,
     jobs::catalog::{self, CatalogEntry, Integration, SourceSettings},
     state::AppState,
@@ -204,6 +205,7 @@ pub struct SourceSettingsRequest {
 /// `PUT /api/v1/sources/{id}/settings` — enable/disable an integrated source.
 pub async fn update_source_settings(
     State(state): State<AppState>,
+    _admin: AdminUser,
     Path(id): Path<String>,
     Json(request): Json<SourceSettingsRequest>,
 ) -> Result<Json<CatalogItem>, AppError> {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'rea
 import { listJobs, type Job } from '../api/jobs'
 import { createCareerRecord } from '../api/career'
 import {
-  analyzeJobDescription, applyImport, approveVersion, confirmClaim, createImport, duplicateVersion, exportUrl, extractImport,
+  analyzeJobDescription, applyImport, approveVersion, confirmClaim, createImport, duplicateVersion, downloadExport, extractImport,
   fileToBase64, generateResume, getImport, getVersion, listImports, listVersions, regenerateSection, saveVersion, statusLabel,
   type Claim, type ImportSummary, type ImportView, type JdAnalysisResponse, type JdProfile, type ResumeContent,
   type ResumeVersion, type Section, type VersionSummary,
@@ -392,9 +392,9 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
       {tab === 'preview' && <div className="rs-preview-wrap">
         <div className="rs-export">
           {dirty && <span className="rs-note">Save your changes before exporting.</span>}
-          <a className={`rs-primary ${dirty ? 'disabled' : ''}`} href={dirty ? undefined : exportUrl(version.id, 'docx')}>Download DOCX</a>
-          <a className={`rs-primary ${dirty ? 'disabled' : ''}`} href={dirty ? undefined : exportUrl(version.id, 'pdf')}>Download PDF</a>
-          <a className={`rs-secondary ${dirty ? 'disabled' : ''}`} href={dirty ? undefined : exportUrl(version.id, 'pdf', true)} target="_blank" rel="noreferrer">Open PDF preview ↗</a>
+          <button type="button" className={`rs-primary ${dirty ? 'disabled' : ''}`} disabled={dirty} onClick={() => void downloadExport(version.id, 'docx').catch((e) => setError(e instanceof Error ? e.message : 'Export failed'))}>Download DOCX</button>
+          <button type="button" className={`rs-primary ${dirty ? 'disabled' : ''}`} disabled={dirty} onClick={() => void downloadExport(version.id, 'pdf').catch((e) => setError(e instanceof Error ? e.message : 'Export failed'))}>Download PDF</button>
+          <button type="button" className={`rs-secondary ${dirty ? 'disabled' : ''}`} disabled={dirty} onClick={() => void downloadExport(version.id, 'pdf', true).catch((e) => setError(e instanceof Error ? e.message : 'Export failed'))}>Open PDF preview ↗</button>
         </div>
         <ResumePreview content={draft} />
         <p className="rs-hint">ATS-friendly: single column, standard headings, no tables or graphics. Only verified, rewritten-from-evidence and confirmed statements are exported.</p>

@@ -1,0 +1,26 @@
+# /etc/systemd/system/job-search-os.service — backend API + schedulers.
+# Assumes the release binary in /opt/job-search-os and configuration in
+# /etc/job-search-os/backend.env (chmod 600, owner jsos). Adjust paths/user.
+[Unit]
+Description=Personal Job Search OS backend
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=jsos
+Group=jsos
+WorkingDirectory=/opt/job-search-os
+EnvironmentFile=/etc/job-search-os/backend.env
+ExecStart=/opt/job-search-os/job-search-os-backend
+Restart=on-failure
+RestartSec=5
+# Graceful stop: SIGTERM, then up to 30 s for in-flight requests.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

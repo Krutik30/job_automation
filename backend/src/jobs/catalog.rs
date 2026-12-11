@@ -14,7 +14,7 @@ use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use std::collections::{HashMap, HashSet};
 
-use super::sources::{self, ashby, greenhouse, jobicy, lever, recruitee, remoteok, remotive, workable};
+use super::sources::{self, adzuna, ashby, greenhouse, jobicy, jooble, lever, recruitee, remoteok, remotive, workable};
 
 /// How the app can get listings from a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -27,6 +27,9 @@ pub enum Integration {
     /// No permitted access method: open the site yourself, then add jobs
     /// manually or via "Import from a job URL".
     ManualLink,
+    /// A documented interface may exist but could not be verified or needs
+    /// a partner agreement; not integrated yet.
+    Pending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -105,6 +108,35 @@ static CATALOG: &[CatalogEntry] = &[
         access_note: "Public JSON API; Remote OK asks for attribution and a link back.",
         reference_url: Some("https://remoteok.com/api"),
     },
+    // --- Integrated: India-wide aggregator APIs (credentials required) -----
+    CatalogEntry {
+        id: adzuna::ID, name: adzuna::NAME, kind: SourceKind::Feed, integration: Integration::Integrated,
+        region: "india", homepage: "https://www.adzuna.in",
+        source_filters: &[filter::KEYWORDS, filter::COUNT],
+        fields: &["title", "company", "location", "location_area", "description_snippet", "url", "employment_type", "salary", "posted_date"],
+        limitations: &[
+            "Needs a free developer key (ADZUNA_APP_ID, ADZUNA_APP_KEY)",
+            "Descriptions are snippets; open the posting for the full text",
+            "Predicted (estimated) salaries are not stored",
+            "Field mapping follows Adzuna's API reference; live only after a successful sync",
+        ],
+        access_note: "Official Adzuna Search API (app_id/app_key), India via country code `in`. Free developer tier; check Adzuna's terms for usage limits.",
+        reference_url: Some("https://developer.adzuna.com/docs/search"),
+    },
+    CatalogEntry {
+        id: jooble::ID, name: jooble::NAME, kind: SourceKind::Feed, integration: Integration::Integrated,
+        region: "india", homepage: "https://in.jooble.org",
+        source_filters: &[filter::KEYWORDS, "location", filter::COUNT],
+        fields: &["title", "company", "location", "description_snippet", "url", "employment_type", "salary_text"],
+        limitations: &[
+            "Needs a free API key (JOOBLE_API_KEY) requested from the India site",
+            "100 requests per day per key",
+            "No publication date: freshness uses the discovery date",
+            "Descriptions are snippets",
+        ],
+        access_note: "Official Jooble REST API (POST with key). Keys are per country site.",
+        reference_url: Some("https://jooblehelpcenter.freshdesk.com/en/support/solutions/articles/60001448238-rest-api-documentation"),
+    },
     // --- Integrated: company careers boards (import per company) ----------
     CatalogEntry {
         id: greenhouse::ID, name: "Greenhouse", kind: SourceKind::CompanyBoard, integration: Integration::Integrated,
@@ -145,6 +177,23 @@ static CATALOG: &[CatalogEntry] = &[
         limitations: &["One company per import (account subdomain)", "No salary field", "Rate limits are not documented"],
         access_note: "Workable public jobs API (accounts endpoint), no authentication.",
         reference_url: Some("https://workable.readme.io/reference/jobs-1"),
+    },
+    // --- Evaluated, not integrated yet (provider pending) -----------------
+    CatalogEntry {
+        id: "careerjet", name: "Careerjet", kind: SourceKind::JobSite, integration: Integration::Pending,
+        region: "india", homepage: "https://www.careerjet.co.in",
+        source_filters: &[], fields: &[],
+        limitations: &["Search API v4 needs a partner key and the end user's IP / user agent per request", "Official API page could not be verified"],
+        access_note: "Partner API exists (locale en_IN). Pending: needs a partner account and verified documentation before integrating.",
+        reference_url: Some("https://www.careerjet.im/partners/api"),
+    },
+    CatalogEntry {
+        id: "youth4work", name: "Youth4work", kind: SourceKind::JobSite, integration: Integration::Pending,
+        region: "india", homepage: "https://www.youth4work.com",
+        source_filters: &[], fields: &[],
+        limitations: &["Public tools API found, but its response schema and terms could not be verified"],
+        access_note: "Keyless public 'search_jobs' tool API published by Youth4work. Pending verification of the schema and terms.",
+        reference_url: Some("https://gitea.com/youth4work/youth4work-public-api-examples"),
     },
     // --- Evaluated Indian / major job sites: no permitted access ----------
     CatalogEntry {
