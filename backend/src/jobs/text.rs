@@ -13,8 +13,16 @@ pub fn decode_entities(input: &str) -> String {
         out.push_str(&rest[..pos]);
         let after = &rest[pos..];
 
-        if let Some(end) = after[..after.len().min(12)].find(';') {
+        // Search bytes, not a potentially invalid UTF-8 string slice.
+        let end = after
+            .as_bytes()
+            .iter()
+            .take(12)
+            .position(|&b| b == b';');
+
+        if let Some(end) = end {
             let entity = &after[1..end];
+
             let decoded = match entity {
                 "amp" => Some('&'),
                 "lt" => Some('<'),
@@ -28,12 +36,20 @@ pub fn decode_entities(input: &str) -> String {
                 "rdquo" | "ldquo" => Some('"'),
                 "bull" | "middot" => Some('•'),
                 "hellip" => Some('…'),
+
                 _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
                 }
+
                 _ if entity.starts_with('#') => {
-                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                    entity[1..]
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(char::from_u32)
                 }
+
                 _ => None,
             };
 
