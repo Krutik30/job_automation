@@ -51,6 +51,9 @@ export default function JobCard({ job, selected, onSelect, onToggleSave }: Props
           {days != null && days <= 3 && !isNew && <span className="tag tag-recent">Recent</span>}
           <span>{days != null ? (days === 0 ? 'Posted today' : `Posted ${days}d ago`) : `Found ${relative(job.first_seen_at ?? job.created_at)}`}</span>
           <span>via {sourceName(job.source)}{(job.source_count ?? 0) > 1 ? ` +${(job.source_count ?? 1) - 1}` : ''}</span>
+          {job.extraction_confidence === 'low' && (
+            <span className="tag" title="Found by web discovery on a page without structured job data. Check the title, company and location on the original posting.">Uncertain extraction</span>
+          )}
         </div>
       </button>
       <button

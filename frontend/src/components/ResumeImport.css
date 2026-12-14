@@ -1,0 +1,35 @@
+.ri { display: flex; flex-direction: column; gap: 12px; }
+.ri-intro { margin: 0; font-size: 14px; }
+.ri-inputs { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.ri-paste { flex: 1; min-width: 240px; }
+.ri-paste summary { cursor: pointer; color: var(--brand); font-weight: 600; font-size: 14px; padding: 10px 0; }
+.ri-paste textarea, .ri-editor textarea, .ri-editor input:not([type='checkbox']) { width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; font: inherit; font-size: 14px; }
+.ri-history h4 { margin: 0 0 4px; font-size: 14px; }
+.ri-history ul { margin: 0; padding-left: 18px; font-size: 13px; }
+.ri-current { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.ri-current-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.ri-current-head h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.ri-actions, .ri-extract, .ri-card-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ri-privacy { font-size: 12px; flex-basis: 100%; }
+.ri-source { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; font: 12px/1.6 ui-monospace, monospace; background: var(--surface-2); padding: 10px; border-radius: var(--radius-sm); color: var(--text-2); }
+.ri-group { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.ri-group legend { font-weight: 700; padding: 0 6px; }
+.ri-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; background: var(--surface); }
+.ri-card header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ri-card header input { width: 18px; height: 18px; }
+.ri-card.ri-approve { border-color: var(--brand); }
+.ri-card.ri-reject, .ri-card.ri-rejected { opacity: .55; }
+.ri-card.ri-added, .ri-card.ri-updated { background: var(--surface-2); }
+.ri-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 16px; margin: 8px 0 0; font-size: 13px; }
+.ri-fields dt { color: var(--muted); font-size: 12px; }
+.ri-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ri-fields ul { margin: 0; padding-left: 16px; }
+.ri-notes { margin: 8px 0 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
+.ri-editor { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 12px; margin-top: 8px; }
+.ri-editor label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.ri-replace, .ri-confirm { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.ri-save { position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 10px 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+@media (max-width: 640px) {
+  .ri-fields, .ri-editor { grid-template-columns: 1fr; }
+  .ri-save .btn { flex: 1; }
+}

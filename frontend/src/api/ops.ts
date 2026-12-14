@@ -19,6 +19,13 @@ export interface Worker {
   current_task?: { id: string; purpose: string; model?: string | null; claimed_at?: string | null } | null
   /** env (AI_WORKERS) | provisioned (created in the UI) | revoked */
   credential?: 'env' | 'provisioned' | 'revoked'
+  /** Task purposes this compute node accepts (empty = all). */
+  task_types?: string[]
+  /** Advertised by the node (display only). */
+  capabilities?: { label?: string | null; profile?: string | null; platform?: string | null; gpu?: boolean | null; cpus?: number | null; max_concurrent?: number | null }
+  completed_24h?: number
+  failed_24h?: number
+  avg_seconds_24h?: number | null
 }
 
 export interface AiTask {

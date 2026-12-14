@@ -12,7 +12,7 @@ import {
 } from '../api/applications'
 import type { SkillAssessment } from '../api/jobs'
 import { downloadExport } from '../api/resume'
-import { readable, when } from '../lib/format'
+import { readable, safeUrl, when } from '../lib/format'
 
 const STEPS = ['preparing', 'ready_for_review', 'approved', 'applying', 'submitted'] as const
 
@@ -95,8 +95,13 @@ export default function ApplicationReview({ applicationId, onClose, onChanged, o
     if (tab) tab.opener = null
     try {
       const { apply_url } = await openApplicationPage(applicationId)
-      if (tab) tab.location.href = apply_url
-      else window.open(apply_url, '_blank', 'noopener,noreferrer')
+      const target = safeUrl(apply_url)
+      if (!target) {
+        tab?.close()
+        throw new Error('This job has no valid web link to apply on.')
+      }
+      if (tab) tab.location.href = target
+      else window.open(target, '_blank', 'noopener,noreferrer')
       setNotice('Application page opened. Submit it there, then come back and confirm.')
       await load()
       onChanged()
@@ -159,7 +164,7 @@ export default function ApplicationReview({ applicationId, onClose, onChanged, o
                   {pkg.job.salary_text ? ` · ${pkg.job.salary_text}` : ''}
                 </p>
                 <div className="row">
-                  {pkg.job.job_url && <a href={pkg.job.job_url} target="_blank" rel="noreferrer">Original posting ↗</a>}
+                  {safeUrl(pkg.job.job_url) && <a href={safeUrl(pkg.job.job_url)!} target="_blank" rel="noreferrer">Original posting ↗</a>}
                   {pkg.apply_url && pkg.apply_url !== pkg.job.job_url && <span className="muted small">Apply URL ready</span>}
                 </div>
               </section>

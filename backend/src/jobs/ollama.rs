@@ -61,7 +61,14 @@ pub fn config() -> Option<OllamaConfig> {
     if !crate::config::settings::get_bool("AI_ENABLED", true) {
         return None;
     }
-    let model = env_trimmed("OLLAMA_MODEL")?;
+    // Without OLLAMA_MODEL, AI features still work when an online provider
+    // is configured (the gateway routes there); Ollama targets then report
+    // that no model is set.
+    let model = match env_trimmed("OLLAMA_MODEL") {
+        Some(m) => m,
+        None if crate::ai::gateway::online_configured() => String::new(),
+        None => return None,
+    };
     let base = env_trimmed("OLLAMA_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
     let mut cfg = OllamaConfig::new(&base, &model);
     if let Some(secs) = env_trimmed("OLLAMA_TIMEOUT_SECONDS").and_then(|v| v.parse::<u64>().ok()) {
@@ -187,22 +194,21 @@ async fn chat(
     num_predict: Option<u32>,
 ) -> Result<String, OllamaError> {
     let body = chat_body(cfg, system, user, schema, num_predict);
-    // Milestone 5: in `AI_EXECUTION=workers` mode the same request body is
-    // executed by a remote worker (Oracle or Windows) through the backend's
-    // task leases; the response is handled identically below.
-    let (status, payload) = if crate::ai::workers_mode() {
-        match crate::ai::dispatch(body).await {
-            Ok(result) => result,
-            Err(crate::ai::DispatchError::Unavailable(m)) | Err(crate::ai::DispatchError::Failed(m)) => {
-                return Err(OllamaError::Unavailable(m));
-            }
-            Err(crate::ai::DispatchError::Timeout(m)) => return Err(OllamaError::Timeout(m)),
-        }
-    } else {
+    // Every AI feature passes through here: the AI gateway routes the call
+    // to Ollama (direct or workers, as before) or to an online provider,
+    // per the task's route, and returns an Ollama-shaped answer handled
+    // identically below.
+    let (status, payload) = crate::ai::gateway::execute(cfg, body).await?;
+    finish(cfg, status, payload, num_predict)
+}
+
+/// Direct call to this backend's Ollama (`AI_EXECUTION=direct`).
+pub(crate) async fn direct(cfg: &OllamaConfig, body: &Value) -> Result<(u16, Value), OllamaError> {
+    let (status, payload) = {
         let response = client()
             .post(format!("{}/api/chat", cfg.base_url))
             .timeout(cfg.timeout)
-            .json(&body)
+            .json(body)
             .send()
             .await
             .map_err(|e| request_error(cfg, &e))?;
@@ -216,7 +222,10 @@ async fn chat(
         })?;
         (status, payload)
     };
+    Ok((status, payload))
+}
 
+fn finish(cfg: &OllamaConfig, status: u16, payload: Value, num_predict: Option<u32>) -> Result<String, OllamaError> {
     if !(200..300).contains(&status) {
         let message = payload
             .get("error")

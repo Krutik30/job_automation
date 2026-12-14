@@ -1,0 +1,13 @@
+# NVIDIA GPU acceleration for Ollama. Requires the NVIDIA driver and, on
+# Linux, the NVIDIA Container Toolkit; on Windows, Docker Desktop with the
+# WSL2 backend and a current NVIDIA driver. Without a GPU, do not use this
+# file: Ollama runs on the CPU.
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${OLLAMA_GPU_COUNT:-all}
+              capabilities: [gpu]

@@ -1,0 +1,57 @@
+# /etc/systemd/system/job-search-os.service — backend API, schedulers (leader
+# only) and analysis worker. One instance per VM is the supported default;
+# more instances are safe (PostgreSQL advisory-lock leader election) but
+# see docs/deployment/ORACLE_DEPLOYMENT.md §Scaling.
+[Unit]
+Description=Personal Job Search OS backend
+Requires=postgresql.service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jsos
+Group=jsos
+WorkingDirectory=/opt/job-search-os/current
+# Secrets live only here (root-owned, 0600; systemd reads it as root).
+EnvironmentFile=/etc/job-search-os/backend.env
+ExecStart=/opt/job-search-os/current/job-search-os-backend
+Restart=on-failure
+RestartSec=5
+# Give up after 5 crashes in 2 minutes (crash loops show in `systemctl status`).
+StartLimitIntervalSec=120
+StartLimitBurst=5
+# Graceful stop: SIGTERM → in-flight requests finish (axum graceful
+# shutdown); worker leases expire and are re-queued by the next leader.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Hardening (least privilege). The backend needs the network, the
+# PostgreSQL socket and, only with FILE_STORAGE=filesystem, its file volume:
+# StateDirectory creates /var/lib/job-search-os (owned by jsos, 0700) and is
+# the only writable path. Use FILE_STORAGE_DIR=/var/lib/job-search-os/files.
+StateDirectory=job-search-os
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+UMask=0077
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

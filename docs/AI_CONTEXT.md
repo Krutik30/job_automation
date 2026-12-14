@@ -1,8 +1,9 @@
 # AI Context — Personal Job Search OS
 
 > Read this first. It is a condensed map of the project so you don't need to
-> re-scan every file. Last updated: 2026-12-11, after Milestone 5. Milestones
-> 2–5 were written and statically reviewed only: **nothing has been compiled,
+> re-scan every file. Last updated: 2026-12-12, after the engineering
+> refinement (resume onboarding, compute nodes, storage, user guide; §9c).
+> Milestones 2–5 and later work were written and statically reviewed only: **nothing has been compiled,
 > tested, migrated or deployed** by the assistant. **Update this file
 > whenever architecture, schema, endpoints or known bugs change.**
 
@@ -54,7 +55,7 @@ backend/src/ai/mod.rs        distributed Ollama broker (§9)
 backend/src/infrastructure/  database.rs, http.rs (auth, CORS, request id, rate limits), leader.rs (advisory lock)
 backend/src/bin/ai_worker.rs worker binary (Oracle / Windows)
 backend/migrations/          schema (never edit applied files)
-deploy/oracle/               systemd units, Caddyfile
+deployment/oracle/               systemd units, Caddyfile
 frontend/src/App.tsx         shell: rail nav, mobile tab bar, sign-in gate, route switch
 frontend/src/pages/          Home, Discover, SavedJobs, Applications, CareerProfile, Insights, InterviewStudio, Operations, JobListPage
 frontend/src/components/     JobCard, JobDetail, JobWorkspace, ApplicationReview, DiscoveryStatusBar, BackendPanel, SignIn, SearchProfiles, CareerData, ResumeStudio
@@ -80,7 +81,7 @@ and sessions (`backend/tests/common/mod.rs`) and remove them afterwards.
 `setup_creates_the_admin_and_assigns_existing_data` is `#[ignore]`d: it
 needs an empty database (`JSOS_SETUP_TEST_DATABASE_URL`).
 
-Key env vars (full list in [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md)):
+Key env vars (full list in [ENVIRONMENT_VARIABLES.md](deployment/ENVIRONMENT_VARIABLES.md)):
 
 | Area | Variables |
 |---|---|
@@ -259,8 +260,40 @@ Unchanged since Milestone 2:
 - **Frontend:** backends come only from explicit `VITE_BACKENDS`. Switching
   checks `/health` first, confirms, then reloads; tokens are stored per
   backend. Each backend has its own DB and AI settings, and nothing is
-  merged. See [environments.md](environments.md) for the five supported
+  merged. See [environments.md](deployment/environments.md) for the five supported
   backend × AI combinations.
+
+## 9b. AI gateway (`backend/src/ai/gateway.rs`)
+
+- **One choke point:** every AI call goes through `jobs::ollama::chat` →
+  `ai::gateway::execute`. Never call a provider directly from a feature.
+- **Routing:** the task (from `CallContext.purpose` and priority) selects
+  the route (`ai_task_routes`). Ollama targets reuse direct mode or the
+  `ai_tasks` worker queue; online providers (`ai/providers.rs`) get the same
+  canonical request and return an Ollama-shaped answer.
+- **Online calls require:** the `ONLINE_AI_ENABLED` kill switch, the user's
+  consent for that provider (`user_settings`), budget headroom, and the
+  rate and concurrency limits. Strict modes never fall back.
+- **Credentials and logging:** keys are encrypted (`ai/crypto.rs`) and
+  write-only. `ai_usage` stores metadata only. See
+  [AI_GATEWAY.md](ai/AI_GATEWAY.md).
+
+## 9a. Internet discovery (`backend/src/jobs/web`)
+
+- **Not a second pipeline.** `web::discover` returns `FetchedSource`s that
+  `search::run_search` treats like any feed. The layers are `web_search`,
+  `ats_boards` and `career_pages`.
+- **Registry:** `discovery_targets` is shared public board/site data.
+  `discovery_target_syncs` tracks syncs per user, so each user's jobs come
+  from their own syncs. `search_provider_usage` holds the daily quotas.
+- **Rules:**
+  - Every discovered URL goes through `netguard`.
+  - robots.txt follows `web/robots.rs`.
+  - Restricted portals (`registry::RESTRICTED_HOSTS`) are never fetched.
+  - Low-confidence extraction is flagged
+    (`source_metadata.extraction_confidence`).
+- **Statuses:** [SOURCE_COVERAGE.md](discovery/SOURCE_COVERAGE.md). Dashboard:
+  `GET /discovery/dashboard`.
 
 ## 10a. Multi-user (Milestone 5.1)
 
@@ -309,7 +342,7 @@ Unchanged since Milestone 2:
     and `posted_within_days` (1/3/7/14/30; a job with no posting date uses
     its discovery date).
 
-See [API_DOCUMENTATION.md](API_DOCUMENTATION.md) (pre-M3) and the M3–M5 docs
+See [API_DOCUMENTATION.md](backend/API_DOCUMENTATION.md) (pre-M3) and the M3–M5 docs
 listed in §15.
 
 ## 12. Conventions
@@ -326,12 +359,42 @@ listed in §15.
   - Pages live in `src/pages`; design tokens are in `styles/theme.css` (light
     theme only).
 
+## 9c. Refinement: onboarding, storage, compute nodes, help (Dec 2026)
+
+- **Resume onboarding** (`resume/import.rs`, `import/rules.rs`,
+  `api/resume.rs`, `components/ResumeImport.tsx`): PDF (`pdf-extract` in
+  `spawn_blocking` + `catch_unwind`), DOCX, TXT validated by magic bytes;
+  `extract?mode=auto|ai|basic` (AI via gateway purpose `resume_import`, rules
+  fallback); proposals carry `status`, `uncertain`, `notes`,
+  `source_excerpt`; `apply` = one transaction, row `FOR UPDATE`, duplicates
+  re-checked, `replace` needs `confirm_replace`, profile fill-only unless
+  replaced, values clipped by `fit_to_columns`, writes traced in
+  `resume_import_records`. Shown in Career Profile (auto-open when empty) and
+  Resume Studio.
+- **Storage** (`storage.rs`): `FILE_STORAGE=database|filesystem`,
+  server-generated keys, atomic writes; rows hold backend/key/size/SHA-256.
+  Ownership is checked on the row before any storage call.
+- **Workers:** heartbeats carry `task_types` and `capabilities`
+  (whitelisted); `claim`/`available` filter by task purpose;
+  `AI_MAX_PENDING_TASKS` caps the queue; Operations shows hardware and
+  24-hour history. Worker binary: `WORKER_SECRET_FILE`, `WORKER_TASK_TYPES`,
+  `WORKER_MODELS`, `WORKER_HEALTH_FILE`, dev-only `WORKER_ALLOW_HTTP`.
+- **Gateway:** identical in-flight requests (user + purpose + body) are
+  coalesced; nothing cached after completion.
+- **Docker:** `backend/Dockerfile` (targets `worker`, `backend`);
+  `deployment/compute-node/` (Ollama + worker, no published ports, GPU
+  override, scripts); `deployment/local-dev/` (disposable DB,
+  `REQUIRE_LOCAL_DATABASE=true` guard in `main.rs`).
+- **Help:** `pages/Help.tsx` renders `docs/user-guide/0*.md` (admin chapter
+  06 excluded from the bundle) with `lib/Markdown.tsx` (no raw HTML).
+- **Docs** are in topic folders; see [README.md](README.md) and
+  [decisions/](decisions/README.md). Migration `202612200001` (not run).
+
 ## 13. Known bugs and limits (from code review; not runtime-verified)
 
 | ID | Issue | Where |
 |---|---|---|
 | H3/H4 | Resume edits can move a claim between entries or cite another record's evidence and stay Verified | `resume/store.rs`, `resume/validate.rs` |
-| M1/M2 | Import apply: values too long for their columns cause a 500; not transactional | `resume/import.rs` |
 | M3 | Lost updates (regenerate, save, confirm) | `resume/store.rs` |
 | M5 | Claim `decision` is never read | `resume/store.rs` |
 | M9 | A Lever board capped at 50 pages is treated as a full listing | `api/jobs.rs` import |
@@ -378,12 +441,12 @@ listed in §15.
 | Migration files | SQLx checksums: never edit |
 
 Docs by milestone:
-- **M2:** [job-intelligence.md](job-intelligence.md),
-  [source-adapters.md](source-adapters.md),
-  [indian-sources.md](indian-sources.md), [mobile-pwa.md](mobile-pwa.md).
-- **M3:** [automated-discovery.md](automated-discovery.md).
-- **M4:** [application-pipeline.md](application-pipeline.md).
-- **M5:** [distributed-ai.md](distributed-ai.md),
-  [deployment-oracle.md](deployment-oracle.md),
-  [environments.md](environments.md).
-- **Roadmap:** [roadmap.md](roadmap.md).
+- **M2:** [job-intelligence.md](ai/job-intelligence.md),
+  [source-adapters.md](discovery/source-adapters.md),
+  [indian-sources.md](discovery/indian-sources.md), [mobile-pwa.md](frontend/mobile-pwa.md).
+- **M3:** [automated-discovery.md](discovery/automated-discovery.md).
+- **M4:** [application-pipeline.md](backend/application-pipeline.md).
+- **M5:** [distributed-ai.md](ai/distributed-ai.md),
+  [deployment-oracle.md](deployment/deployment-oracle.md),
+  [environments.md](deployment/environments.md).
+- **Roadmap:** [roadmap.md](engineering/roadmap.md).

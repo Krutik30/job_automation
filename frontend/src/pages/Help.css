@@ -1,0 +1,26 @@
+.help-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 28px; align-items: start; }
+.help-toc { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; font-size: 14px; }
+.help-search input { width: 100%; box-sizing: border-box; min-height: 40px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 12px; font: inherit; margin-bottom: 12px; }
+.help-toc-chapter p { margin: 12px 0 4px; font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.help-toc ul { list-style: none; margin: 0; padding: 0; }
+.help-toc li a { display: block; padding: 5px 8px; border-radius: var(--radius-sm); color: var(--text-2); text-decoration: none; }
+.help-toc li a:hover, .help-toc li a[aria-current] { background: var(--brand-2); color: var(--brand); }
+.help-admin-note { font-size: 12px; margin-top: 16px; }
+.help-content { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 28px 28px; line-height: 1.6; min-width: 0; }
+.help-chapter + .help-chapter { border-top: 1px solid var(--border); margin-top: 16px; }
+.help-content h2 { font-size: 22px; margin: 24px 0 8px; }
+.help-content h3 { font-size: 18px; margin: 22px 0 6px; scroll-margin-top: 16px; }
+.help-content li { margin: 3px 0; }
+.help-pre { background: var(--surface-2); border-radius: var(--radius-sm); padding: 12px; overflow-x: auto; font: 13px/1.5 ui-monospace, monospace; }
+.help-table { overflow-x: auto; margin: 10px 0; }
+.help-table table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
+.help-table th, .help-table td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+.help-table th { background: var(--surface-2); }
+.help-tip { margin: 12px 0; padding: 10px 14px; border-left: 4px solid var(--brand); background: var(--brand-2); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.help-results { padding-left: 18px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (max-width: 860px) {
+  .help-layout { grid-template-columns: 1fr; }
+  .help-toc { position: static; max-height: none; }
+  .help-content { padding: 4px 16px 20px; }
+}

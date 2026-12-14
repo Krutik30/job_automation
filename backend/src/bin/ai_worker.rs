@@ -13,6 +13,16 @@
 //!   WORKER_OLLAMA_URL   http://127.0.0.1:11434
 //!   WORKER_MAX_CONCURRENT 1                       (tasks at once on this machine)
 //!
+//! Compute-node options (all optional; see deployment/compute-node/):
+//!   WORKER_SECRET_FILE    file holding the secret (Docker secret) instead of WORKER_SECRET
+//!   WORKER_TASK_TYPES     jd_analysis,resume,resume_import,general (empty = all)
+//!   WORKER_MODELS         models to advertise (default: everything `ollama list` shows)
+//!   WORKER_LABEL          display name, e.g. "Studio PC (RTX 4090)"
+//!   WORKER_HARDWARE_PROFILE cpu-small | cpu-large | gpu-8gb | gpu-12gb | gpu-24gb | custom
+//!   WORKER_GPU            true | false (display only)
+//!   WORKER_HEALTH_FILE    file touched after each accepted heartbeat (container health check)
+//!   WORKER_ALLOW_HTTP     true = allow http:// to a non-localhost backend (local dev stack only)
+//!
 //! Start: `cargo run --release --bin ai_worker`
 
 use reqwest::Client;
@@ -40,6 +50,24 @@ struct Config {
     max_concurrent: usize,
     poll: Duration,
     heartbeat: Duration,
+    task_types: Vec<String>,
+    models: Vec<String>,
+    capabilities: Value,
+    health_file: Option<String>,
+}
+
+fn list(key: &str) -> Vec<String> {
+    env(key)
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+/// WORKER_SECRET, or the first line of WORKER_SECRET_FILE (Docker secret).
+fn secret() -> Option<String> {
+    env("WORKER_SECRET").or_else(|| {
+        let path = env("WORKER_SECRET_FILE")?;
+        std::fs::read_to_string(path).ok().and_then(|s| s.lines().next().map(|l| l.trim().to_string())).filter(|s| !s.is_empty())
+    })
 }
 
 fn env(key: &str) -> Option<String> {
@@ -53,17 +81,34 @@ fn load_config() -> Result<Config, String> {
     }
     let api = env("WORKER_API_URL").ok_or("WORKER_API_URL is required")?.trim_end_matches('/').to_string();
     let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|p| api.starts_with(p));
-    if !api.starts_with("https://") && !local {
+    // Explicit opt-in for the local development compose stack, where the
+    // backend is reached by its container name. Never set it for a node
+    // that talks to production over the internet.
+    let dev_http = env("WORKER_ALLOW_HTTP").is_some_and(|v| v.eq_ignore_ascii_case("true")) && api.starts_with("http://");
+    if !api.starts_with("https://") && !local && !dev_http {
         return Err("WORKER_API_URL must use https:// (plain http is allowed only for localhost)".into());
     }
+    let max_concurrent = env("WORKER_MAX_CONCURRENT").and_then(|v| v.parse().ok()).unwrap_or(1usize).clamp(1, 16);
+    let capabilities = json!({
+        "label": env("WORKER_LABEL"),
+        "profile": env("WORKER_HARDWARE_PROFILE"),
+        "gpu": env("WORKER_GPU").map(|v| v.eq_ignore_ascii_case("true")),
+        "platform": std::env::consts::OS,
+        "cpus": std::thread::available_parallelism().map(|n| n.get()).ok(),
+        "max_concurrent": max_concurrent,
+    });
     Ok(Config {
         api,
         id: env("WORKER_ID").ok_or("WORKER_ID is required")?,
-        secret: env("WORKER_SECRET").filter(|s| s.len() >= 32).ok_or("WORKER_SECRET (32+ characters) is required")?,
+        secret: secret().filter(|s| s.len() >= 32).ok_or("WORKER_SECRET or WORKER_SECRET_FILE (32+ characters) is required")?,
         ollama: env("WORKER_OLLAMA_URL").unwrap_or_else(|| "http://127.0.0.1:11434".into()).trim_end_matches('/').to_string(),
-        max_concurrent: env("WORKER_MAX_CONCURRENT").and_then(|v| v.parse().ok()).unwrap_or(1usize).clamp(1, 16),
+        max_concurrent,
         poll: Duration::from_secs(env("WORKER_POLL_SECONDS").and_then(|v| v.parse().ok()).unwrap_or(3u64).clamp(1, 60)),
         heartbeat: Duration::from_secs(15),
+        task_types: list("WORKER_TASK_TYPES"),
+        models: list("WORKER_MODELS"),
+        capabilities,
+        health_file: env("WORKER_HEALTH_FILE"),
     })
 }
 
@@ -124,16 +169,31 @@ async fn ollama_info(s: &Shared) -> (Vec<String>, Option<String>, Option<String>
 
 async fn heartbeat_loop(s: Arc<Shared>) {
     loop {
-        let (models, ollama_version, problem) = ollama_info(&s).await;
+        let (installed, ollama_version, mut problem) = ollama_info(&s).await;
+        // Advertise only the configured models that are actually installed.
+        let models: Vec<String> = if s.cfg.models.is_empty() {
+            installed
+        } else {
+            let wanted: Vec<String> = s.cfg.models.iter().filter(|m| installed.iter().any(|i| i == *m || i.trim_end_matches(":latest") == m.as_str())).cloned().collect();
+            if problem.is_none() && wanted.is_empty() {
+                problem = Some(format!("None of WORKER_MODELS ({}) is installed in Ollama; run the model pull script", s.cfg.models.join(", ")));
+            }
+            wanted
+        };
         let running: Vec<Uuid> = s.running.lock().map(|r| r.keys().copied().collect()).unwrap_or_default();
         let body = json!({
             "models": models, "ollama_version": ollama_version, "worker_version": VERSION,
             "status_message": problem, "running": running,
+            "task_types": s.cfg.task_types, "capabilities": s.cfg.capabilities,
         });
         match s.api("/heartbeat").json(&body).timeout(Duration::from_secs(20)).send().await {
             Ok(r) if r.status().is_success() => {
                 let reply: HeartbeatReply = r.json().await.unwrap_or_default();
                 s.allowed.store(reply.enabled && !reply.paused && problem.is_none(), Ordering::SeqCst);
+                if let Some(path) = &s.cfg.health_file {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let _ = tokio::fs::write(path, now.to_string()).await;
+                }
                 // Leases the backend no longer grants us: stop that work.
                 if let Ok(mut map) = s.running.lock() {
                     for id in reply.revoked {

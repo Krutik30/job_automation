@@ -1,0 +1,60 @@
+# /etc/caddy/Caddyfile — reverse proxy with automatic HTTPS (Let's Encrypt).
+# Replace api.your-domain.example with your API host (DNS A record → VM
+# public IP). Only 80/443 are public; the backend listens on 127.0.0.1:3000.
+# PostgreSQL and Ollama are never proxied.
+{
+	# Uncomment to receive certificate expiry notices.
+	# email you@example.com
+}
+
+api.your-domain.example {
+	encode gzip
+
+	# Security headers (audit A-12). The backend also sends nosniff,
+	# no-referrer and Cache-Control: no-store on API responses.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Only the API is served; anything else is 404 here.
+	@api path /api/*
+	handle @api {
+		# Resume imports are up to 12 MB.
+		request_body {
+			max_size 13MB
+		}
+		reverse_proxy 127.0.0.1:3000 {
+			# Caddy replaces any client-supplied X-Forwarded-For with the
+			# address it saw (no trusted_proxies configured). The backend
+			# trusts the header only from loopback (audit A-04).
+			header_up X-Request-Id {http.request.uuid}
+			# Readiness-based health check of the upstream.
+			health_uri /api/v1/health
+			health_interval 30s
+		}
+	}
+	handle {
+		respond 404
+	}
+
+	log {
+		output file /var/log/caddy/job-search-os.log {
+			roll_size 20MiB
+			roll_keep 10
+		}
+		# Never log cookies or authorization headers.
+		format filter {
+			wrap json
+			fields {
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>X-Csrf-Token delete
+				resp_headers>Set-Cookie delete
+			}
+		}
+	}
+}

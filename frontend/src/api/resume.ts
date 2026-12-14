@@ -61,11 +61,42 @@ export interface VersionSummary {
   id: string; job_id?: string | null; job_title: string; job_company: string; version_number: number
   status: VersionStatus; model?: string | null; coverage_score?: number | null; approved_at?: string | null; created_at: string
 }
-export interface Proposal { key: string; kind: string; label: string; data: Record<string, unknown>; duplicate_of?: string | null; found_in_text: boolean }
-export interface ImportSummary { id: string; file_name?: string | null; has_file: boolean; text_preview: string; extraction_status: string; created_at: string }
+export type ProposalKind = 'profile' | 'experience' | 'project' | 'skill' | 'education' | 'certification'
+/** pending → added | updated | rejected (older imports have no status). */
+export type ProposalStatus = 'pending' | 'added' | 'updated' | 'rejected'
+export interface Proposal {
+  key: string; kind: ProposalKind; label: string; data: Record<string, unknown>
+  /** Existing profile record with the same identity. */
+  duplicate_of?: string | null
+  found_in_text: boolean
+  uncertain?: boolean
+  notes?: string[]
+  /** Resume lines the record came from. */
+  source_excerpt?: string | null
+  status?: ProposalStatus
+  record_id?: string | null
+}
+export interface ImportSummary {
+  id: string; file_name?: string | null; has_file: boolean; file_size?: number | null; text_preview: string
+  extraction_status: string; extraction_method?: 'ai' | 'basic' | null; created_at: string
+}
 export interface ImportView {
-  id: string; file_name?: string | null; has_file: boolean; original_text: string; extraction_status: string
-  extraction_error?: string | null; proposals: Proposal[]; model?: string | null; created_at: string
+  id: string; file_name?: string | null; content_type?: string | null; has_file: boolean; file_size?: number | null
+  file_deleted_at?: string | null; original_text: string; extraction_status: string
+  extraction_error?: string | null; extraction_method?: 'ai' | 'basic' | null; proposals: Proposal[]; model?: string | null
+  ai_configured: boolean; created_at: string
+}
+export interface ApplyImportRequest {
+  keys: string[]
+  edits?: Record<string, Record<string, unknown>>
+  replace?: string[]
+  confirm_replace?: boolean
+  reject?: string[]
+}
+export interface ApplyImportResponse {
+  inserted: Array<{ kind: string; label: string; id: string; action: 'created' | 'updated' }>
+  skipped: string[]
+  import: ImportView
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -137,10 +168,31 @@ export const listImports = () => request<ImportSummary[]>('/resume/imports')
 export const getImport = (id: string) => request<ImportView>(`/resume/imports/${id}`)
 export const createImport = (data: { file_name?: string; content_type?: string; data_base64?: string; text?: string }) =>
   request<ImportView>('/resume/imports', { method: 'POST', body: JSON.stringify(data) })
-export const extractImport = (id: string) => request<ImportView>(`/resume/imports/${id}/extract`, { method: 'POST' })
-export const applyImport = (id: string, keys: string[]) =>
-  request<{ inserted: Array<{ kind: string; label: string; id: string }>; skipped: string[]; import: ImportView }>(
-    `/resume/imports/${id}/apply`, { method: 'POST', body: JSON.stringify({ keys }) })
+/** mode: auto (AI when available, else basic rules) | ai | basic */
+export const extractImport = (id: string, mode: 'auto' | 'ai' | 'basic' = 'auto') =>
+  request<ImportView>(`/resume/imports/${id}/extract?mode=${mode}`, { method: 'POST' })
+export const applyImport = (id: string, body: ApplyImportRequest) =>
+  request<ApplyImportResponse>(`/resume/imports/${id}/apply`, { method: 'POST', body: JSON.stringify(body) })
+export const deleteImport = async (id: string) => {
+  const r = await authFetch(`${API}/resume/imports/${id}`, { method: 'DELETE' })
+  if (!r.ok && r.status !== 404) throw new Error(`Could not delete the import (${r.status})`)
+}
+export const deleteImportFile = (id: string) => request<ImportView>(`/resume/imports/${id}/file`, { method: 'DELETE' })
+/** Download the original uploaded file (owner only). */
+export async function downloadImportFile(id: string): Promise<void> {
+  const response = await authFetch(`${API}/resume/imports/${id}/file`)
+  if (!response.ok) throw new Error(response.status === 404 ? 'No original file is stored for this import.' : `Download failed (${response.status})`)
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const name = /filename="?([^";]+)"?/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? 'resume'
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
 
 /** Read a File as base64 (without the data: prefix). */
 export function fileToBase64(file: File): Promise<string> {

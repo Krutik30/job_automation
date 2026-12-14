@@ -1,4 +1,5 @@
 
+import { safeUrl } from '../lib/format'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { analyzeJob, createJob, deleteJob, extractJob, getAnalysisStatus, getJob, getJobAnalysis, listJobs, patchJob, sourceName, freshnessLabel, type Analysis, type AnalysisStatusView, type InboxView, type Job, type JobStatus, type MatchDetails, type SearchProfile } from '../api/jobs'
 import JobSearchPanel from './JobSearchPanel'
@@ -12,7 +13,7 @@ const readable=(s:string)=>s.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCas
 function asText(v:unknown):string { if(typeof v==='string')return v; if(v==null)return ''; return JSON.stringify(v,null,2) }
 const strings=(v:unknown):string[]=>Array.isArray(v)?v.filter((x):x is string=>typeof x==='string'):[]
 /** Employer / source application URL, falling back to the posting URL. */
-const applyUrl=(job:Job)=>job.apply_url||job.job_url||null
+const applyUrl=(job:Job)=>safeUrl(job.apply_url)||safeUrl(job.job_url)
 /** Use an extracted value only when it is a non-empty string; otherwise keep what the form had. */
 const pick=(value:string|null|undefined,previous:string)=>typeof value==='string'&&value.trim()?value:previous
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))

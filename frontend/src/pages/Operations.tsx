@@ -3,6 +3,8 @@ import { getAiOverview, retryAiTask, updateAiSettings, updateWorker, type AiOver
 import { POLICY_LABEL } from '../api/system'
 import type { User } from '../api/auth'
 import BackendPanel from '../components/BackendPanel'
+import AiProvidersPanel from '../components/AiProvidersPanel'
+import AiUsagePanel from '../components/AiUsagePanel'
 import ConfigurationPanel from '../components/ConfigurationPanel'
 import { readable, relative, when } from '../lib/format'
 
@@ -12,7 +14,7 @@ const POLICIES: Policy[] = ['any_available', 'local_only', 'cloud_only', 'local_
  *  AI this browser uses). Administrators also get the AI/worker overview and
  *  Configuration (Milestone 5.1). No credentials are ever shown. */
 export default function Operations({ user }: { user: User }) {
-  const [tab, setTab] = useState<'overview' | 'config'>('overview')
+  const [tab, setTab] = useState<'overview' | 'config' | 'usage'>('overview')
   if (user.role !== 'admin') {
     return (
       <div className="page">
@@ -37,11 +39,15 @@ export default function Operations({ user }: { user: User }) {
       <div className="tabs" role="tablist" aria-label="Operations sections">
         <button role="tab" aria-selected={tab === 'overview'} className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>Overview</button>
         <button role="tab" aria-selected={tab === 'config'} className={`tab ${tab === 'config' ? 'active' : ''}`} onClick={() => setTab('config')}>Configuration</button>
+        <button role="tab" aria-selected={tab === 'usage'} className={`tab ${tab === 'usage' ? 'active' : ''}`} onClick={() => setTab('usage')}>AI usage</button>
       </div>
-      {tab === 'overview' ? <AiOverviewView /> : (
+      {tab === 'overview' && <AiOverviewView />}
+      {tab === 'usage' && <AiUsagePanel />}
+      {tab === 'config' && (
         <>
           <BackendPanel />
           <ConfigurationPanel />
+          <AiProvidersPanel />
         </>
       )}
     </div>
@@ -135,11 +141,21 @@ function AiOverviewView() {
                     <span className={`tag ${w.online ? 'tag-recent' : ''}`}>{!w.enabled ? 'Disabled' : w.online ? 'Online' : 'Offline'}</span>
                   </header>
                   <p className="muted small">{w.kind === 'cloud' ? 'Oracle Cloud' : 'Local PC'} · heartbeat {relative(w.last_heartbeat_at) || 'never'} · worker {w.worker_version ?? '—'}</p>
+                  {w.capabilities?.label && <p className="small"><strong>{w.capabilities.label}</strong></p>}
+                  <p className="muted small">
+                    {[w.capabilities?.profile, w.capabilities?.gpu === true ? 'GPU' : w.capabilities?.gpu === false ? 'CPU only' : null,
+                      w.capabilities?.cpus ? `${w.capabilities.cpus} CPU threads` : null, w.capabilities?.platform].filter(Boolean).join(' · ') || 'No hardware details advertised'}
+                  </p>
                   <p className="small">Models: {w.models.length ? w.models.join(', ') : '—'}</p>
+                  <p className="small">Accepts: {w.task_types?.length ? w.task_types.map(readable).join(', ') : 'all AI tasks'}</p>
                   <p className="small">
                     Running {w.running}/{w.max_concurrent}
                     {w.current_task ? ` · ${readable(w.current_task.purpose)} since ${relative(w.current_task.claimed_at)}` : ''}
                     {' '}· done {w.tasks_completed} · failed {w.tasks_failed}
+                  </p>
+                  <p className="muted small">
+                    Last 24 h: {w.completed_24h ?? 0} completed, {w.failed_24h ?? 0} failed
+                    {w.avg_seconds_24h != null ? ` · ${Math.round(w.avg_seconds_24h)} s per task on average` : ''}
                   </p>
                   {w.status_message && <p className="small pipe-error">{w.status_message}</p>}
                   <div className="row">

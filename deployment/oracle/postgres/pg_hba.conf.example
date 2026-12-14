@@ -1,0 +1,10 @@
+# Relevant lines for /etc/postgresql/<version>/main/pg_hba.conf.
+# Keep Ubuntu's defaults for the postgres superuser (peer over the socket)
+# and allow the application role only over loopback with SCRAM. There must be
+# NO host line for 0.0.0.0/0 or ::/0.
+#
+# TYPE  DATABASE        USER            ADDRESS         METHOD
+local   all             postgres                        peer
+local   job_search_os   jsos_app                        scram-sha-256
+host    job_search_os   jsos_app        127.0.0.1/32    scram-sha-256
+host    job_search_os   jsos_app        ::1/128         scram-sha-256

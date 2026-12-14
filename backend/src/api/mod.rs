@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod ai_gateway;
 pub mod applications;
 pub mod auth;
 pub mod career;

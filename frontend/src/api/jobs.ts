@@ -17,7 +17,7 @@ export interface Job {
  // Milestone 2 (list rows)
  analysis_requested_at?:string|null; analysis_started_at?:string|null; analysis_finished_at?:string|null;
  freshness?:Freshness; freshness_reason?:string; first_seen_at?:string; last_seen_at?:string|null; last_verified_at?:string|null;
- reposted_at?:string|null; lifecycle_override?:string|null; source_count?:number; fit_confidence?:string|null;
+ reposted_at?:string|null; lifecycle_override?:string|null; source_count?:number; extraction_method?:string|null; extraction_confidence?:'high'|'low'|null; fit_confidence?:string|null;
  // Milestone 3 (list rows)
  expires_at?:string|null; experience_min?:number|null; experience_max?:number|null; required_skills?:string[]|null;
  profile_names?:string[]|null; match_tier?:number;
@@ -174,5 +174,5 @@ export const updateSearchProfile=(id:string,data:SearchProfileInput)=>request<Se
 export const deleteSearchProfile=(id:string)=>request<void>(`/jobs/search/profiles/${id}`,{method:'DELETE'})
 export const duplicateSearchProfile=(id:string)=>request<SearchProfile>(`/jobs/search/profiles/${id}/duplicate`,{method:'POST'})
 export const runSearchProfile=(id:string)=>request<SearchRun>(`/jobs/search/profiles/${id}/run`,{method:'POST',body:JSON.stringify({wait_seconds:0})})
-export const sourceName=(id?:string|null)=>({remotive:'Remotive',jobicy:'Jobicy',remoteok:'Remote OK',greenhouse:'Greenhouse',lever:'Lever',ashby:'Ashby',recruitee:'Recruitee',workable:'Workable',manual:'Manual'} as Record<string,string>)[id??'manual']??(id??'Manual')
+export const sourceName=(id?:string|null)=>({remotive:'Remotive',jobicy:'Jobicy',remoteok:'Remote OK',greenhouse:'Greenhouse',lever:'Lever',ashby:'Ashby',recruitee:'Recruitee',workable:'Workable',smartrecruiters:'SmartRecruiters',manual:'Manual',adzuna:'Adzuna',jooble:'Jooble',web:'Employer site',web_search:'Web search',ats_boards:'Company ATS boards',career_pages:'Career pages'} as Record<string,string>)[id??'manual']??(id??'Manual')
 export const freshnessLabel=(f?:string|null)=>({new:'New',active:'Active',possibly_expired:'Possibly expired',expired:'Expired',reposted:'Reposted',closed:'Closed'} as Record<string,string>)[f??'active']??'Active'

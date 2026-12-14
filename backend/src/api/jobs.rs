@@ -284,6 +284,9 @@ pub async fn list_jobs(
                 j.first_seen_at, j.last_seen_at, j.last_verified_at, j.reposted_at, j.lifecycle_override,
                 (SELECT COUNT(*) FROM job_source_links l WHERE l.job_id = j.id) AS source_count,
                 a.fit_analysis ->> 'confidence' AS fit_confidence,
+                -- Internet discovery: how the posting was extracted.
+                j.source_metadata ->> 'extraction_method' AS extraction_method,
+                j.source_metadata ->> 'extraction_confidence' AS extraction_confidence,
                 -- Milestone 3: card fields and ranking tier.
                 j.salary_min, j.salary_max, j.salary_currency, j.expires_at,
                 (a.jd_analysis -> 'experience' ->> 'min_years')::float8 AS experience_min,
@@ -491,6 +494,11 @@ pub async fn import_board(
         }
     };
     let source_id = adapter.id().to_string();
+    // Add the company to the shared discovery registry, so it is kept in
+    // sync automatically from now on (audit-safe: public board, no user data).
+    if let Err(error) = crate::jobs::web::registry::register(&state.db, "ats_board", adapter.id(), &board, None, "manual_import").await {
+        tracing::warn!(%error, "Could not register the imported board for discovery");
+    }
 
     // Every posting id the board listed (accepted or intentionally skipped).
     let mut present: Vec<String> = fetch.postings.iter().filter_map(|p| p.job.source_job_id.clone()).collect();

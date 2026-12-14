@@ -66,6 +66,28 @@ pub static DEFS: &[Def] = &[
     // --- Discovery ----------------------------------------------------------
     editable("discovery", "DISCOVERY_ENABLED", "Automatic discovery", "Twice-daily discovery cycles over every user's enabled search profiles.", Kind::Bool, Some("true")),
     editable("discovery", "DISCOVERY_TIMES", "Discovery schedule (IST)", "Comma-separated HH:MM times in Asia/Kolkata (UTC+5:30).", Kind::Times, Some("08:00,20:00")),
+    // --- AI gateway (online providers) -------------------------------------
+    editable("ai", "ONLINE_AI_ENABLED", "Online AI providers (kill switch)", "Off = no request ever goes to Gemini, OpenAI or Anthropic, whatever the routes say. Ollama is unaffected.", Kind::Bool, Some("false")),
+    editable("ai", "AI_MONTHLY_BUDGET_USD", "Monthly online AI budget (USD, whole backend)", "Online calls stop for everyone once this month's estimated spend reaches it. Estimates use the prices entered per provider.", Kind::Int { min: 0, max: 100000 }, Some("20")),
+    editable("ai", "AI_USER_MONTHLY_BUDGET_USD", "Monthly online AI limit per user (USD)", "Default per-user limit; administrators can override it per user.", Kind::Int { min: 0, max: 10000 }, Some("5")),
+    editable("ai", "OLLAMA_DIRECT_KIND", "Where direct-mode Ollama runs", "With AI_EXECUTION=direct: local (your PC) or cloud (Oracle VM). Strict local/Oracle routes use it.", Kind::Choice { options: &["local", "cloud"] }, Some("local")),
+    infra("ai", "AI_CREDENTIALS_KEY", "Credential encryption key", "64 hex characters (openssl rand -hex 32). Required to store provider API keys from the UI; changing it makes stored keys unreadable.", true),
+    infra("ai", "GEMINI_API_KEY", "Gemini API key (environment)", "Alternative to storing the key in Operations → AI Providers.", true),
+    infra("ai", "OPENAI_API_KEY", "OpenAI API key (environment)", "Alternative to storing the key in Operations → AI Providers.", true),
+    infra("ai", "ANTHROPIC_API_KEY", "Anthropic API key (environment)", "Alternative to storing the key in Operations → AI Providers.", true),
+    // --- Internet discovery (web search, ATS registry, career pages) -------
+    editable("discovery", "WEB_DISCOVERY_ENABLED", "Internet discovery", "Master switch for web search, company ATS boards and career-page crawling in every search run.", Kind::Bool, Some("true")),
+    editable("discovery", "ATS_DISCOVERY_ENABLED", "Company ATS boards", "Sync registered Greenhouse/Lever/Ashby/Recruitee/Workable boards through their official APIs.", Kind::Bool, Some("true")),
+    editable("discovery", "CAREER_CRAWL_ENABLED", "Career page crawling", "Crawl registered employer career pages (robots.txt respected, polite pacing).", Kind::Bool, Some("true")),
+    editable("discovery", "WEB_SEARCH_MAX_QUERIES_PER_RUN", "Web search queries per run", "Search requests per search run (profile titles × locations, ATS site queries, skills).", Kind::Int { min: 0, max: 50 }, Some("8")),
+    editable("discovery", "WEB_SEARCH_PAGES_PER_QUERY", "Result pages per query", "Pages of results requested per query (more pages = more requests).", Kind::Int { min: 1, max: 5 }, Some("2")),
+    editable("discovery", "BRAVE_DAILY_QUERY_LIMIT", "Brave Search daily request cap", "Hard daily cap (all users). Brave bills per request after the monthly free credit.", Kind::Int { min: 0, max: 10000 }, Some("30")),
+    editable("discovery", "WEB_PAGES_PER_RUN", "Job pages fetched per run", "Job-detail pages fetched from search results per run.", Kind::Int { min: 0, max: 200 }, Some("40")),
+    editable("discovery", "ATS_BOARDS_PER_RUN", "Company boards per run", "Registered ATS boards synced per run (each user's runs rotate through the registry).", Kind::Int { min: 0, max: 100 }, Some("12")),
+    editable("discovery", "CAREER_SITES_PER_RUN", "Career sites per run", "Registered career sites crawled per run.", Kind::Int { min: 0, max: 50 }, Some("5")),
+    editable("discovery", "CAREER_PAGES_PER_SITE", "Pages per career site", "Job pages fetched per career site per run.", Kind::Int { min: 0, max: 50 }, Some("10")),
+    infra("sources", "BRAVE_SEARCH_API_KEY", "Brave Search API key", "Enables web search discovery through the Brave Search API (paid per request after the monthly credit).", true),
+    infra("sources", "SEARXNG_URL", "SearXNG URL", "Self-hosted SearXNG instance with format=json enabled. You are responsible for its upstream engines and their terms.", false),
     infra("sources", "ADZUNA_APP_ID", "Adzuna app id", "Server-side credential for the Adzuna India API.", true),
     infra("sources", "ADZUNA_APP_KEY", "Adzuna app key", "Server-side credential for the Adzuna India API.", true),
     infra("sources", "JOOBLE_API_KEY", "Jooble API key", "Server-side credential for the Jooble API.", true),
@@ -84,6 +106,12 @@ pub static DEFS: &[Def] = &[
     infra("infrastructure", "APP_PORT", "Port", "Backend port.", false),
     infra("infrastructure", "DEPLOYMENT_NAME", "Deployment name", "Label shown in the app.", false),
     infra("infrastructure", "DATABASE_LABEL", "Database label", "Label shown in the app.", false),
+    infra("infrastructure", "REQUIRE_LOCAL_DATABASE", "Require a local database", "true = refuse to start unless DATABASE_URL points at this machine or a local container (set by the local development stack so it can never write to production).", false),
+    // --- File storage (uploaded resumes and other user files) --------------
+    infra("infrastructure", "FILE_STORAGE", "File storage backend", "database (default: files inside PostgreSQL, covered by pg_dump) | filesystem (a persistent volume on the backend server, FILE_STORAGE_DIR).", false),
+    infra("infrastructure", "FILE_STORAGE_DIR", "File storage directory", "Absolute path of the persistent volume used when FILE_STORAGE=filesystem (e.g. /var/lib/job-search-os/files). Back it up together with the database.", false),
+    // --- AI queue protection ------------------------------------------------
+    editable("ai", "AI_MAX_PENDING_TASKS", "Maximum queued AI tasks", "Workers mode: new AI work is refused (rules-only result) while this many tasks are already waiting, so an offline or slow compute node cannot build up a runaway queue.", Kind::Int { min: 10, max: 10000 }, Some("200")),
 ];
 
 pub fn def(key: &str) -> Option<&'static Def> {

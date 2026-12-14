@@ -8,6 +8,7 @@ import {
 import { getProfile, createProfile, updateProfile } from '../api/client'
 import type { UserProfile, ProfileInput, ProfileRequest } from '../types/profile'
 import CareerData from '../components/CareerData'
+import ResumeImport from '../components/ResumeImport'
 
 /** Career Profile page: personal details + career records (experience,
  *  projects, skills, education, certifications, evidence). Logic moved
@@ -31,9 +32,13 @@ export default function CareerProfile() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState(false)
+  /** Bumped after a resume import saves records, to reload career data. */
+  const [importVersion, setImportVersion] = useState(0)
 
-  const loadProfile = useCallback(async () => {
-    setLoading(true)
+  /** quiet: refresh after a resume import without replacing the page by
+   *  the loading state (keeps the import review on screen). */
+  const loadProfile = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true)
     setError(null)
 
     try {
@@ -185,6 +190,14 @@ export default function CareerProfile() {
                   <p>Your changes have been saved.</p>
                 </div>
               )}
+
+              <details className="form-card onboarding-import" open={!profile}>
+                <summary>
+                  <strong>{profile ? 'Import records from an existing resume' : 'Start quickly: import your existing resume'}</strong>
+                  <span className="muted"> — review each record before it is added to your profile</span>
+                </summary>
+                <ResumeImport onApplied={() => { void loadProfile(true); setImportVersion(v => v + 1) }} />
+              </details>
 
               <form onSubmit={handleSubmit}>
                 <div className="form-card">
@@ -382,7 +395,7 @@ export default function CareerProfile() {
                   </button>
                 </div>
               </form>
-              {profile && <CareerData />}
+              {profile && <CareerData key={importVersion} />}
             </>
           )}
         </section>

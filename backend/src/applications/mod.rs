@@ -405,7 +405,9 @@ pub async fn package(pool: &PgPool, user: Uuid, id: Uuid) -> Result<Package, App
     if matches!(job.get("analysis_status").and_then(Value::as_str), Some("pending" | "running")) {
         blockers.push("The job analysis is still running.".into());
     }
-    let apply_url = job.get("apply_url").and_then(Value::as_str).or_else(|| job.get("job_url").and_then(Value::as_str)).map(str::to_string);
+    // Only http(s) links ever reach the browser (audit A-03).
+    let apply_url = crate::jobs::safe_http_url(job.get("apply_url").and_then(Value::as_str))
+        .or_else(|| crate::jobs::safe_http_url(job.get("job_url").and_then(Value::as_str)));
     if apply_url.is_none() {
         blockers.push("This job has no application or posting URL; apply through the employer directly.".into());
     }

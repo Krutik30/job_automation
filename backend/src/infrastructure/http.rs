@@ -58,6 +58,12 @@ pub async fn request_id(mut request: Request, next: Next) -> Response {
     if let Ok(value) = HeaderValue::from_str(&id) {
         response.headers_mut().insert("x-request-id", value);
     }
+    // Defence in depth (audit A-12): no MIME sniffing of exports, and API
+    // responses (personal data) are never stored by browsers or proxies.
+    let h = response.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
 
@@ -176,6 +182,11 @@ pub async fn authenticate(State(state): State<AppState>, mut request: Request, n
             return json_error(StatusCode::FORBIDDEN, "CSRF", "Your session token is missing or stale; reload the page");
         }
     }
+    // Temporary password (audit A-05): only account endpoints until it is
+    // changed.
+    if user.must_change_password && !(path.starts_with("/api/v1/auth/") || path.starts_with("/api/v1/account/")) {
+        return json_error(StatusCode::FORBIDDEN, "PASSWORD_CHANGE_REQUIRED", "Change your temporary password in Account first");
+    }
     if admin_path(&path, &method) && !user.is_admin() {
         return json_error(StatusCode::FORBIDDEN, "FORBIDDEN", "Administrator access required");
     }
@@ -183,15 +194,40 @@ pub async fn authenticate(State(state): State<AppState>, mut request: Request, n
     next.run(request).await
 }
 
-/// Client identity for rate limiting: the first `X-Forwarded-For` hop set by
-/// the reverse proxy, else "direct".
-pub fn client_key(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().chars().take(64).collect())
-        .unwrap_or_else(|| "direct".into())
+/// Client identity for rate limiting (audit A-04). The TCP peer address
+/// (`ConnectInfo`, set in `main.rs`). `X-Forwarded-For` is trusted only when
+/// the peer is the local reverse proxy (loopback, i.e. Caddy on the same
+/// VM); then its LAST hop is used: the address Caddy itself saw.
+pub fn client_key(headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> String {
+    let forwarded = || {
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .last()
+            .map(|v| v.chars().take(64).collect::<String>())
+    };
+    match peer {
+        Some(addr) if addr.ip().is_loopback() => forwarded().unwrap_or_else(|| addr.ip().to_string()),
+        Some(addr) => addr.ip().to_string(),
+        // No peer information (in-process tests): fall back to the header.
+        None => forwarded().unwrap_or_else(|| "direct".into()),
+    }
+}
+
+/// Extractor for [`client_key`] (never fails).
+pub struct ClientKey(pub String);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientKey {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0);
+        Ok(ClientKey(client_key(&parts.headers, peer)))
+    }
 }
 
 /// Fixed-window limiter: at most `limit` hits per `window` for `key`.
@@ -228,6 +264,19 @@ mod tests {
         assert!(!admin_path("/api/v1/sources/catalog", &Method::GET));
         assert!(!admin_path("/api/v1/ai/status", &Method::GET));
         assert!(admin_path("/api/v1/ai/workers", &Method::POST));
+    }
+
+    #[test]
+    fn rate_limit_key_trusts_forwarded_for_only_from_the_local_proxy() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", HeaderValue::from_static("6.6.6.6, 203.0.113.9"));
+        let proxy: std::net::SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let direct: std::net::SocketAddr = "198.51.100.7:50000".parse().unwrap();
+        // Behind Caddy: the last hop (what Caddy saw), not the client's claim.
+        assert_eq!(client_key(&h, Some(proxy)), "203.0.113.9");
+        // Direct client: the header is ignored.
+        assert_eq!(client_key(&h, Some(direct)), "198.51.100.7");
+        assert_eq!(client_key(&HeaderMap::new(), Some(direct)), "198.51.100.7");
     }
 
     #[test]

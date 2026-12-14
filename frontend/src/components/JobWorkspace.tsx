@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { safeUrl } from '../lib/format'
 import {
   freshnessLabel,
   getWorkspace,
@@ -110,7 +111,7 @@ export default function JobWorkspace(props: Props) {
   const shown = ws?.job.id === job.id ? ws : null
   const fit = (analysis ?? shown?.analysis)?.fit_analysis
   const jd = (analysis ?? shown?.analysis)?.jd_analysis
-  const apply = job.apply_url || job.job_url
+  const apply = safeUrl(job.apply_url) || safeUrl(job.job_url)
 
   const panel = props.variant === 'panel'
   const body = (
@@ -295,7 +296,7 @@ function Overview({ job, ws, fit, reload, onJobUpdated, onDelete, onOpenResumeSt
 
       <div className="ws-row ws-wide">
         {onOpenResumeStudio && <button className="jobs-secondary" onClick={onOpenResumeStudio}>Open in Resume Studio</button>}
-        {job.job_url && <a href={job.job_url} target="_blank" rel="noreferrer">Original posting ↗</a>}
+        {safeUrl(job.job_url) && <a href={safeUrl(job.job_url)!} target="_blank" rel="noreferrer">Original posting ↗</a>}
         <button className="jobs-danger" onClick={onDelete}>Delete job</button>
       </div>
     </div>
@@ -403,8 +404,8 @@ function SourcesView({ ws }: { ws: Workspace | null }) {
             {s.source_job_id && <>ID {s.source_job_id} · </>}posted {s.posted_at ?? 'not stated'} · first seen {when(s.first_seen_at)} · last seen {when(s.last_seen_at)}
           </div>
           <div className="ws-row">
-            {s.job_url && <a href={s.job_url} target="_blank" rel="noreferrer">Posting ↗</a>}
-            {s.apply_url && s.apply_url !== s.job_url && <a href={s.apply_url} target="_blank" rel="noreferrer">Apply link ↗</a>}
+            {safeUrl(s.job_url) && <a href={safeUrl(s.job_url)!} target="_blank" rel="noreferrer">Posting ↗</a>}
+            {safeUrl(s.apply_url) && s.apply_url !== s.job_url && <a href={safeUrl(s.apply_url)!} target="_blank" rel="noreferrer">Apply link ↗</a>}
           </div>
         </li>
       ))}

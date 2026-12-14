@@ -154,3 +154,226 @@ pub async fn retry_failed(State(state): State<AppState>, user: CurrentUser) -> R
     spawn(&state, "retry", Some(failed), scope);
     Ok((StatusCode::ACCEPTED, Json(StartResponse { started: true, message })))
 }
+
+// ---------------------------------------------------------------------------
+// Discovery dashboard (internet discovery observability)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+pub struct LayerView {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub active: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SourceTotals {
+    pub source: String,
+    pub name: String,
+    pub runs: u32,
+    pub failed_runs: u32,
+    pub fetched: u64,
+    pub valid: u64,
+    pub accepted: u64,
+    pub inserted: u64,
+    pub duplicates: u64,
+    pub rejected: u64,
+    pub failed: u64,
+    pub last_success_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    /// Summed discovery counters (queries, boards, pages, robots, …).
+    pub discovery: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct UniqueJobs {
+    pub source: String,
+    pub jobs: i64,
+    pub seen_7d: i64,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ProfileCoverage {
+    pub profile_id: uuid::Uuid,
+    pub name: String,
+    pub matched_jobs: i64,
+    pub sources: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProviderUsageView {
+    pub provider: String,
+    pub requests_today: i32,
+    pub daily_limit: i64,
+    pub results_today: i32,
+    pub rate_limited_today: i32,
+    pub errors_today: i32,
+    pub last_error: Option<String>,
+    pub last_success_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Dashboard {
+    /// Which discovery methods are actually active on this backend.
+    pub layers: Vec<LayerView>,
+    pub providers: Vec<ProviderUsageView>,
+    /// Shared company/career-site registry (public data).
+    pub registry: Vec<crate::jobs::web::registry::RegistrySummary>,
+    /// The caller's last runs, per source.
+    pub runs_considered: usize,
+    pub sources: Vec<SourceTotals>,
+    /// The caller's unique jobs per source (a job found by several sources
+    /// counts once per source).
+    pub unique_jobs: Vec<UniqueJobs>,
+    pub profiles: Vec<ProfileCoverage>,
+    pub analysis_queued: i64,
+    pub expired_jobs: i64,
+    pub low_confidence_jobs: i64,
+}
+
+/// `GET /api/v1/discovery/dashboard` — what discovery did for the caller.
+pub async fn dashboard(State(state): State<AppState>, user: CurrentUser) -> Result<Json<Dashboard>, AppError> {
+    use crate::jobs::web;
+    let pool = &state.db;
+    let names = [
+        (web::WEB_SEARCH, "Web search"),
+        (web::ATS_BOARDS, "Company ATS boards"),
+        (web::CAREER_PAGES, "Career page crawl"),
+    ];
+    let layers = web::layer_status()
+        .into_iter()
+        .map(|(id, active, detail)| LayerView {
+            id,
+            name: names.iter().find(|(n, _)| *n == id).map(|(_, l)| *l).unwrap_or(id),
+            active,
+            detail,
+        })
+        .collect();
+
+    let usage = web::provider::usage_today(pool).await.map_err(db)?;
+    let mut providers: Vec<ProviderUsageView> = web::provider::configured()
+        .into_iter()
+        .map(|p| {
+            let u = usage.iter().find(|u| u.provider == p);
+            ProviderUsageView {
+                provider: p.to_string(),
+                requests_today: u.map_or(0, |u| u.requests),
+                daily_limit: web::provider::limit_for(p),
+                results_today: u.map_or(0, |u| u.results),
+                rate_limited_today: u.map_or(0, |u| u.rate_limited),
+                errors_today: u.map_or(0, |u| u.errors),
+                last_error: u.and_then(|u| u.last_error.clone()),
+                last_success_at: u.and_then(|u| u.last_success_at),
+            }
+        })
+        .collect();
+    providers.sort_by(|a, b| a.provider.cmp(&b.provider));
+
+    // The caller's recent runs (their own data only).
+    let runs = sqlx::query_as::<_, (Option<DateTime<Utc>>, serde_json::Value)>(
+        "SELECT COALESCE(completed_at, started_at), source_results FROM job_search_runs
+         WHERE user_id = $1 ORDER BY started_at DESC LIMIT 20",
+    )
+    .bind(user.id)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let mut totals: Vec<SourceTotals> = Vec::new();
+    for (at, results) in &runs {
+        for r in results.as_array().into_iter().flatten() {
+            let source = r.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if source.is_empty() {
+                continue;
+            }
+            let i = match totals.iter().position(|t| t.source == source) {
+                Some(i) => i,
+                None => {
+                    totals.push(SourceTotals {
+                        name: crate::jobs::sources::source_name(&source).to_string(),
+                        source: source.clone(),
+                        ..Default::default()
+                    });
+                    totals.len() - 1
+                }
+            };
+            let t = &mut totals[i];
+            let n = |k: &str| r.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            t.runs += 1;
+            t.fetched += n("fetched");
+            t.valid += n("valid");
+            t.accepted += n("matched");
+            t.inserted += n("inserted");
+            t.duplicates += n("duplicates");
+            t.rejected += n("rejected");
+            t.failed += n("failed");
+            if r.get("status").and_then(|v| v.as_str()) == Some("ok") {
+                if t.last_success_at.is_none() {
+                    t.last_success_at = *at;
+                }
+            } else {
+                t.failed_runs += 1;
+                if t.last_error.is_none() {
+                    t.last_error = r.get("error").and_then(|v| v.as_str()).map(str::to_string);
+                }
+            }
+            if let Some(d) = r.get("discovery").and_then(|v| v.as_object()) {
+                for (k, v) in d {
+                    if let Some(x) = v.as_u64() {
+                        let cur = t.discovery.get(k).and_then(|c| c.as_u64()).unwrap_or(0);
+                        t.discovery.insert(k.clone(), serde_json::json!(cur + x));
+                    } else if v.as_bool() == Some(true) {
+                        t.discovery.insert(k.clone(), serde_json::json!(true));
+                    }
+                }
+            }
+        }
+    }
+
+    let unique_jobs = sqlx::query_as::<_, UniqueJobs>(
+        "SELECT l.source, COUNT(DISTINCT l.job_id) AS jobs,
+                COUNT(DISTINCT l.job_id) FILTER (WHERE l.last_seen_at > NOW() - INTERVAL '7 days') AS seen_7d
+         FROM job_source_links l JOIN jobs j ON j.id = l.job_id
+         WHERE j.user_id = $1 GROUP BY l.source ORDER BY jobs DESC",
+    )
+    .bind(user.id)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let profiles = sqlx::query_as::<_, ProfileCoverage>(
+        "SELECT p.id AS profile_id, p.name, COUNT(DISTINCT m.job_id) AS matched_jobs,
+                COUNT(DISTINCT l.source) AS sources
+         FROM job_search_profiles p
+         LEFT JOIN job_search_profile_matches m ON m.profile_id = p.id
+         LEFT JOIN job_source_links l ON l.job_id = m.job_id
+         WHERE p.user_id = $1 GROUP BY p.id, p.name ORDER BY p.name",
+    )
+    .bind(user.id)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let (analysis_queued, expired_jobs, low_confidence_jobs) = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT COUNT(*) FILTER (WHERE analysis_status IN ('pending', 'running')),
+                COUNT(*) FILTER (WHERE missed_checks >= $2 OR source_closed_at IS NOT NULL OR lifecycle_override = 'expired'),
+                COUNT(*) FILTER (WHERE source_metadata->>'extraction_confidence' = 'low')
+         FROM jobs WHERE user_id = $1",
+    )
+    .bind(user.id)
+    .bind(crate::jobs::freshness::EXPIRED_MISSES)
+    .fetch_one(pool)
+    .await
+    .map_err(db)?;
+
+    Ok(Json(Dashboard {
+        layers,
+        providers,
+        registry: web::registry::summary(pool).await.map_err(db)?,
+        runs_considered: runs.len(),
+        sources: totals,
+        unique_jobs,
+        profiles,
+        analysis_queued,
+        expired_jobs,
+        low_confidence_jobs,
+    }))
+}

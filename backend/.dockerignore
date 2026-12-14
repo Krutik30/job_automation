@@ -1,0 +1,8 @@
+# Never send secrets or build output into a Docker build context.
+target/
+.env
+.env.*
+!.env.example
+worker.env
+*.pem
+*.key

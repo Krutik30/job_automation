@@ -259,6 +259,9 @@ pub struct SourceResult {
     pub failed: usize,
     pub warnings: Vec<String>,
     pub duration_ms: u64,
+    /// Discovery-layer counters (queries, boards, pages, robots, quota…).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<Value>,
 }
 
 impl SourceResult {
@@ -611,6 +614,8 @@ pub struct SourceFetch {
     pub requests: u32,
     /// The source already applied the keyword search server-side.
     pub server_filtered: bool,
+    /// Discovery-layer counters (web search, ATS registry, career pages).
+    pub discovery: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -683,7 +688,7 @@ async fn fetch_source(
         return match merged {
             Some(mut fetch) => {
                 fetch.warnings.extend(failures);
-                Ok(SourceFetch { fetch, requests, server_filtered: true })
+                Ok(SourceFetch { fetch, requests, server_filtered: true, discovery: None })
             }
             None => Err(first_error
                 .unwrap_or_else(|| SourceError::invalid_response("The source returned no response"))),
@@ -692,7 +697,7 @@ async fn fetch_source(
 
     let query = FeedQuery { keywords, limit, location: feed_location(prefs) };
     let fetch = sources::fetch_feed(ctx, source, &query).await?;
-    Ok(SourceFetch { fetch, requests: 1, server_filtered: false })
+    Ok(SourceFetch { fetch, requests: 1, server_filtered: false, discovery: None })
 }
 
 /// Fetch all enabled feeds concurrently. Every enabled source gets exactly
@@ -945,7 +950,7 @@ async fn upsert_link(
     .bind(&clean.source)
     .bind(&clean.source_job_id)
     .bind(&clean.job_url)
-    .bind(&posting.apply_url)
+    .bind(super::safe_http_url(posting.apply_url.as_deref()))
     .bind(clean.posted_at)
     .bind(reason)
     .bind(user_id)
@@ -1008,7 +1013,7 @@ async fn insert_job(
     .bind(&clean.fingerprint)
     .bind(&clean.description)
     .bind(clean.posted_at)
-    .bind(&posting.apply_url)
+    .bind(super::safe_http_url(posting.apply_url.as_deref()))
     .bind(metadata)
     .bind(&posting.content_hash)
     .bind(analysis_status)
@@ -1108,7 +1113,7 @@ pub async fn upsert_posting(
         .bind(&clean.fingerprint)
         .bind(description)
         .bind(clean.posted_at)
-        .bind(&posting.apply_url)
+        .bind(super::safe_http_url(posting.apply_url.as_deref()))
         .bind(&metadata)
         .bind(&posting.content_hash)
         .bind(auto_analyze)
@@ -1342,7 +1347,12 @@ async fn run_search(
     let mut active = prefs.clone();
     active.enabled_sources.retain(|s| !disabled.contains(&s.trim().to_ascii_lowercase()));
     let prefs = &active;
-    let fetched = fetch_sources(&SourceContext::default(), prefs).await;
+    let ctx = SourceContext::default();
+    let mut fetched = fetch_sources(&ctx, prefs).await;
+    // Internet discovery layers (web search, ATS registry, career pages)
+    // feed the same filtering, dedup, saving and analysis below.
+    let skills = super::profiles::career_skill_names(pool, user_id).await.unwrap_or_default();
+    fetched.extend(super::web::discover(pool, &ctx, user_id, prefs, &skills).await);
 
     let cutoff = Utc::now().date_naive() - ChronoDuration::days(i64::from(prefs.max_age_days.clamp(1, 365)));
     let limit = prefs.max_results_per_source.clamp(1, 500) as usize;
@@ -1368,6 +1378,7 @@ async fn run_search(
         };
 
         sr.status = "ok".into();
+        sr.discovery = sf.discovery.clone();
         super::catalog::record_sync(pool, &source, Ok(sf.fetch.raw_count)).await;
         sr.requests = sf.requests;
         sr.fetched = sf.fetch.raw_count;

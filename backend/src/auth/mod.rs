@@ -120,6 +120,8 @@ pub struct CurrentUser {
     pub role: String,
     pub session_id: Uuid,
     pub csrf: String,
+    /// Temporary password: only account endpoints until changed (A-05).
+    pub must_change_password: bool,
 }
 
 impl CurrentUser {
@@ -290,15 +292,17 @@ pub async fn create_session(pool: &PgPool, user_id: Uuid, user_agent: Option<&st
 /// Resolve a session cookie. Disabled users, revoked or expired sessions
 /// resolve to None. Sliding expiry, bounded by the absolute lifetime.
 pub async fn resolve(pool: &PgPool, token: &str) -> Result<Option<CurrentUser>, sqlx::Error> {
-    let row = sqlx::query_as::<_, (Uuid, Uuid, String, String, String, DateTime<Utc>, DateTime<Utc>)>(
-        "SELECT s.id, u.id, u.email, u.role, s.csrf_token, s.expires_at, s.created_at
+    let row = sqlx::query_as::<_, (Uuid, Uuid, String, String, String, DateTime<Utc>, DateTime<Utc>, DateTime<Utc>, bool)>(
+        "SELECT s.id, u.id, u.email, u.role, s.csrf_token, s.expires_at, s.created_at, s.last_seen_at, u.must_change_password
          FROM user_sessions s JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.enabled",
     )
     .bind(sha256_hex(token))
     .fetch_optional(pool)
     .await?;
-    let Some((session_id, user_id, email, role, csrf, expires_at, created_at)) = row else { return Ok(None) };
+    let Some((session_id, user_id, email, role, csrf, expires_at, created_at, last_seen_at, must_change_password)) = row else {
+        return Ok(None);
+    };
     let now = Utc::now();
     if expires_at - now < ttl() / 2 {
         let renewed = (now + ttl()).min(created_at + max_age());
@@ -307,8 +311,11 @@ pub async fn resolve(pool: &PgPool, token: &str) -> Result<Option<CurrentUser>, 
             .bind(renewed)
             .execute(pool)
             .await?;
+    } else if now - last_seen_at > ChronoDuration::minutes(5) {
+        // Keep "last active" accurate without a write per request (A-10).
+        sqlx::query("UPDATE user_sessions SET last_seen_at = NOW() WHERE id = $1").bind(session_id).execute(pool).await?;
     }
-    Ok(Some(CurrentUser { id: user_id, email, role, session_id, csrf }))
+    Ok(Some(CurrentUser { id: user_id, email, role, session_id, csrf, must_change_password }))
 }
 
 pub async fn revoke_session(pool: &PgPool, session_id: Uuid) -> Result<(), AppError> {

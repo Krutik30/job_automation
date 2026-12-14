@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::{
     auth::{self, CurrentUser, SessionInfo, User, UserSettings},
     errors::app_error::AppError,
-    infrastructure::http,
+    infrastructure::http::{self, ClientKey},
     state::AppState,
 };
 
@@ -44,8 +44,7 @@ fn with_cookie(mut response: Response, cookie: String) -> Response {
 
 /// Brute-force protection: limits per client and per target account. Both
 /// buckets count every attempt (successful ones included).
-fn throttle(headers: &HeaderMap, scope: &str, account: &str) -> Result<(), AppError> {
-    let client = http::client_key(headers);
+fn throttle(client: &str, scope: &str, account: &str) -> Result<(), AppError> {
     let account = account.trim().to_lowercase();
     if !http::allow(&format!("{scope}:client:{client}"), ATTEMPTS_PER_CLIENT, ATTEMPT_WINDOW)
         || !http::allow(&format!("{scope}:account:{account}"), ATTEMPTS_PER_ACCOUNT, ATTEMPT_WINDOW)
@@ -95,8 +94,8 @@ pub struct SetupRequest {
 /// `POST /api/v1/auth/setup` (public, one-time) — creates the first admin
 /// with the backend's SETUP_TOKEN and assigns all existing data to it.
 /// Signs the new admin in.
-pub async fn setup(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SetupRequest>) -> Result<Response, AppError> {
-    throttle(&headers, "setup", "setup")?;
+pub async fn setup(State(state): State<AppState>, ClientKey(client): ClientKey, headers: HeaderMap, Json(req): Json<SetupRequest>) -> Result<Response, AppError> {
+    throttle(&client, "setup", "setup")?;
     let user = auth::setup(&state.db, &req.setup_token, &req.email, req.display_name.as_deref(), &req.password).await?;
     tracing::info!(user = %user.id, "First administrator created; existing data assigned to it");
     let session = auth::create_session(&state.db, user.id, user_agent(&headers).as_deref()).await?;
@@ -119,8 +118,8 @@ pub struct LoginRequest {
 
 /// `POST /api/v1/auth/login` (public). Same answer for an unknown email, a
 /// wrong password and a disabled account.
-pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<LoginRequest>) -> Result<Response, AppError> {
-    throttle(&headers, "login", &req.email)?;
+pub async fn login(State(state): State<AppState>, ClientKey(client): ClientKey, headers: HeaderMap, Json(req): Json<LoginRequest>) -> Result<Response, AppError> {
+    throttle(&client, "login", &req.email)?;
     let (user, session) = auth::login(&state.db, &req.email, &req.password, user_agent(&headers).as_deref()).await?;
     tracing::info!(user = %user.id, "User signed in");
     let body = MeResponse { user, csrf_token: session.csrf.clone(), session_expires_at: Some(session.expires_at) };
@@ -167,11 +166,11 @@ pub struct ChangePasswordRequest {
 /// sessions are signed out.
 pub async fn change_password(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    ClientKey(client): ClientKey,
     user: CurrentUser,
     Json(req): Json<ChangePasswordRequest>,
 ) -> Result<StatusCode, AppError> {
-    throttle(&headers, "password", &user.id.to_string())?;
+    throttle(&client, "password", &user.id.to_string())?;
     auth::change_password(&state.db, &user, &req.current_password, &req.new_password).await?;
     tracing::info!(user = %user.id, "Password changed; other sessions revoked");
     Ok(StatusCode::NO_CONTENT)
@@ -217,10 +216,10 @@ pub struct ResetRequest {
 /// `POST /api/v1/auth/reset` (public) — complete an admin-issued reset.
 /// Tokens are single-use and expire after 60 minutes; all sessions of the
 /// account are revoked.
-pub async fn complete_reset(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ResetRequest>) -> Result<StatusCode, AppError> {
+pub async fn complete_reset(State(state): State<AppState>, ClientKey(client): ClientKey, Json(req): Json<ResetRequest>) -> Result<StatusCode, AppError> {
     // Keyed by a prefix of the token's hash, never the token itself.
     let key = auth::sha256_hex(req.token.trim());
-    throttle(&headers, "reset", &key[..16])?;
+    throttle(&client, "reset", &key[..16])?;
     auth::complete_reset(&state.db, req.token.trim(), &req.new_password).await?;
     Ok(StatusCode::NO_CONTENT)
 }

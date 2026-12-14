@@ -4,7 +4,7 @@
 //! `sources::registry()` for company boards). Evaluated sources without a
 //! permitted access method are listed as `manual_link` / `partner_only` so the
 //! UI can link to them honestly instead of pretending to integrate them.
-//! Evidence for each verdict: docs/indian-sources.md.
+//! Evidence for each verdict: docs/discovery/indian-sources.md.
 //!
 //! User settings (enable/disable) and sync health live in
 //! `job_source_settings` (migration 202612110001).
@@ -14,7 +14,7 @@ use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use std::collections::{HashMap, HashSet};
 
-use super::sources::{self, adzuna, ashby, greenhouse, jobicy, jooble, lever, recruitee, remoteok, remotive, workable};
+use super::sources::{self, adzuna, ashby, greenhouse, jobicy, jooble, lever, recruitee, remoteok, remotive, smartrecruiters, workable};
 
 /// How the app can get listings from a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -30,6 +30,14 @@ pub enum Integration {
     /// A documented interface may exist but could not be verified or needs
     /// a partner agreement; not integrated yet.
     Pending,
+    /// Implemented; works only after credentials/configuration are added
+    /// (see `access_note`).
+    CredentialsRequired,
+    /// Implemented with known gaps (see `limitations`).
+    Partial,
+    /// Evaluated and not usable (retired, closed to new customers, or the
+    /// only access would violate terms).
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -41,6 +49,9 @@ pub enum SourceKind {
     CompanyBoard,
     /// Job site / marketplace (not integrated).
     JobSite,
+    /// Internet discovery layer or web search provider (feeds the same
+    /// pipeline; see `jobs/web`).
+    Discovery,
 }
 
 /// Filters the source applies itself. Everything else (city, experience,
@@ -177,6 +188,84 @@ static CATALOG: &[CatalogEntry] = &[
         limitations: &["One company per import (account subdomain)", "No salary field", "Rate limits are not documented"],
         access_note: "Workable public jobs API (accounts endpoint), no authentication.",
         reference_url: Some("https://workable.readme.io/reference/jobs-1"),
+    },
+    CatalogEntry {
+        id: smartrecruiters::ID, name: "SmartRecruiters", kind: SourceKind::CompanyBoard, integration: Integration::Integrated,
+        region: "global", homepage: "https://jobs.smartrecruiters.com",
+        source_filters: &[], fields: BOARD_FIELDS,
+        limitations: &[
+            "One company per import (company identifier, case as in the public URL)",
+            "Descriptions need one request per posting: the first 60 postings of a board are fetched in full, the rest as summaries",
+            "No salary field; rate limits of the public endpoint are not documented",
+        ],
+        access_note: "SmartRecruiters public Posting API (list + detail), no authentication. Used by many large employers hiring in India.",
+        reference_url: Some("https://developers.smartrecruiters.com/docs/posting-api"),
+    },
+    // --- Internet discovery layers (jobs/web) ------------------------------
+    CatalogEntry {
+        id: "web_search", name: "Web search discovery", kind: SourceKind::Discovery, integration: Integration::CredentialsRequired,
+        region: "india", homepage: "https://api.search.brave.com",
+        source_filters: &[filter::KEYWORDS], fields: &["title", "company", "location", "description", "url", "employment_type", "salary", "posted_date"],
+        limitations: &[
+            "Needs a search provider: BRAVE_SEARCH_API_KEY (paid per request after the monthly credit) or a self-hosted SEARXNG_URL",
+            "Queries per run and per day are capped (WEB_SEARCH_MAX_QUERIES_PER_RUN, BRAVE_DAILY_QUERY_LIMIT)",
+            "Results on restricted portals (LinkedIn, Naukri, Indeed…) are never fetched",
+            "Pages without schema.org JobPosting data are accepted only when they clearly look like one job, marked low confidence",
+        ],
+        access_note: "Profile-driven queries (titles × India/remote, ATS site: queries, skills). Result URLs lead to the employer's own page, fetched once robots.txt permits; ATS results register the company board.",
+        reference_url: Some("https://api-dashboard.search.brave.com/app/documentation/web-search/get-started"),
+    },
+    CatalogEntry {
+        id: "ats_boards", name: "Company ATS boards (auto-discovered)", kind: SourceKind::Discovery, integration: Integration::Integrated,
+        region: "global", homepage: "https://boards.greenhouse.io",
+        source_filters: &[], fields: BOARD_FIELDS,
+        limitations: &["Boards are found by web search, career pages and manual imports; ATS_BOARDS_PER_RUN boards per run", "Greenhouse, Lever, Ashby, Recruitee, Workable, SmartRecruiters (official public board APIs)"],
+        access_note: "Shared registry of public company boards, synced through each ATS's documented public API; full listings also detect expired postings.",
+        reference_url: None,
+    },
+    CatalogEntry {
+        id: "career_pages", name: "Employer career pages (crawl)", kind: SourceKind::Discovery, integration: Integration::Partial,
+        region: "global", homepage: "https://schema.org/JobPosting",
+        source_filters: &[], fields: &["title", "company", "location", "description", "url", "employment_type", "salary", "posted_date"],
+        limitations: &[
+            "robots.txt is always respected; hosts with unreachable/forbidden robots.txt are not crawled",
+            "Finds jobs via page links, sitemaps and RSS/Atom; JavaScript-only career sites are not rendered",
+            "Login, CAPTCHA or anti-bot pages are recorded as refused and never bypassed",
+        ],
+        access_note: "Generic extractor: schema.org JobPosting JSON-LD first, cautious page-text fallback (low confidence). Covers employer sites and ATS platforms without an adapter (e.g. Keka, Darwinbox, Zoho Recruit, Personio) when their pages publish JobPosting data.",
+        reference_url: Some("https://www.rfc-editor.org/rfc/rfc9309"),
+    },
+    CatalogEntry {
+        id: "searxng", name: "SearXNG (self-hosted)", kind: SourceKind::Discovery, integration: Integration::CredentialsRequired,
+        region: "global", homepage: "https://docs.searxng.org",
+        source_filters: &[filter::KEYWORDS], fields: &[],
+        limitations: &["Off unless SEARXNG_URL points to your own instance with format=json enabled", "You are responsible for which upstream engines it queries and their terms"],
+        access_note: "Optional no-cost web search provider for discovery.",
+        reference_url: Some("https://docs.searxng.org/dev/search_api.html"),
+    },
+    CatalogEntry {
+        id: "bing_search", name: "Bing Web Search API", kind: SourceKind::Discovery, integration: Integration::Unsupported,
+        region: "global", homepage: "https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement",
+        source_filters: &[], fields: &[],
+        limitations: &["Retired by Microsoft on 2025-08-11; its successor (Grounding with Bing) does not return raw results"],
+        access_note: "Not usable.",
+        reference_url: Some("https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement"),
+    },
+    CatalogEntry {
+        id: "google_cse", name: "Google Custom Search JSON API", kind: SourceKind::Discovery, integration: Integration::Unsupported,
+        region: "global", homepage: "https://developers.google.com/custom-search/v1/overview",
+        source_filters: &[], fields: &[],
+        limitations: &["Closed to new customers; discontinued for existing customers on 2027-01-01", "Its suggested replacement only searches sites you register"],
+        access_note: "Not implemented.",
+        reference_url: Some("https://developers.google.com/custom-search/v1/overview"),
+    },
+    CatalogEntry {
+        id: "ncs", name: "National Career Service (Govt. of India)", kind: SourceKind::JobSite, integration: Integration::Pending,
+        region: "india", homepage: "https://www.ncs.gov.in",
+        source_filters: &[], fields: &[],
+        limitations: &["No documented public API or permitted feed was found in this evaluation"],
+        access_note: "Government employment portal. Pending: verify whether an official data feed exists (e.g. on data.gov.in) and its licence before integrating. Use manual links until then.",
+        reference_url: None,
     },
     // --- Evaluated, not integrated yet (provider pending) -----------------
     CatalogEntry {

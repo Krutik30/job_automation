@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 
 /** Hash routes (no router dependency). Old single-page anchors keep working. */
-export type Route = 'home' | 'discover' | 'saved' | 'applications' | 'resume' | 'interviews' | 'profile' | 'insights' | 'operations' | 'account' | 'users'
+export type Route = 'home' | 'discover' | 'saved' | 'applications' | 'resume' | 'interviews' | 'profile' | 'insights' | 'operations' | 'account' | 'users' | 'help'
 
-const ROUTES: Route[] = ['home', 'discover', 'saved', 'applications', 'resume', 'interviews', 'profile', 'insights', 'operations', 'account', 'users']
+const ROUTES: Route[] = ['home', 'discover', 'saved', 'applications', 'resume', 'interviews', 'profile', 'insights', 'operations', 'account', 'users', 'help']
 const LEGACY: Record<string, Route> = {
   jobs: 'discover',
   'search-profiles': 'discover',

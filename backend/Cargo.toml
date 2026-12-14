@@ -14,7 +14,7 @@ serde_json = "1.0.154"
 sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "postgres", "migrate", "macros", "uuid", "chrono", "json"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
 regex = "1"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync", "fs"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["trace"] }
 tracing = "0.1.44"
@@ -27,3 +27,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # Milestone 5.1: password hashing (Argon2id) and token hashing (SHA-256).
 argon2 = "0.5"
 sha2 = "0.10"
+# Multi-provider AI gateway: online provider API keys are encrypted at rest
+# (AES-256-GCM, key from AI_CREDENTIALS_KEY).
+aes-gcm = "0.10"
+# Resume import: text from PDF resumes (pure Rust; run in a blocking task
+# with a panic guard because malformed PDFs can panic inside the parser).
+pdf-extract = "0.7"

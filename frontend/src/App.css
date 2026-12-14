@@ -524,3 +524,7 @@ html { scroll-padding-top: 16px; }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
 }
+
+/* Career Profile: resume import onboarding card */
+.onboarding-import > summary { cursor: pointer; padding: 4px 0 12px; list-style-position: outside; }
+.onboarding-import[open] > summary { border-bottom: 1px solid var(--border, #e3e6ee); margin-bottom: 12px; }

@@ -4,7 +4,7 @@
 //! there is no second status column to keep in sync. One SQL expression is
 //! the single source of truth (used by the inbox list, filters and the
 //! workspace); the thresholds below are documented in
-//! `docs/job-intelligence.md`.
+//! `docs/ai/job-intelligence.md`.
 //!
 //! States, first match wins:
 //! 1. `lifecycle_override` (manual correction: active | expired | closed)

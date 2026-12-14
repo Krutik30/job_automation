@@ -22,11 +22,32 @@ async fn main() -> anyhow::Result<()> {
     let database_url = std::env::var("DATABASE_URL")
         .context("DATABASE_URL is missing from environment configuration")?;
 
+    // The local development stack sets REQUIRE_LOCAL_DATABASE=true so a
+    // copied production DATABASE_URL can never be written from it.
+    if std::env::var("REQUIRE_LOCAL_DATABASE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        && !job_search_os_backend::infrastructure::database::is_local_url(&database_url)
+    {
+        anyhow::bail!(
+            "REQUIRE_LOCAL_DATABASE=true but DATABASE_URL does not point at this machine or the local \
+             compose database. Refusing to start so development never writes to production."
+        );
+    }
+
     // Connect to PostgreSQL.
     let db = create_pool(&database_url).await?;
 
     // Apply pending SQL migrations.
     run_migrations(&db).await?;
+
+    // Runtime configuration overrides (Operations → Configuration) before
+    // anything reads a setting (audit A-07).
+    job_search_os_backend::config::settings::reload(&db).await.context("Failed to load configuration overrides")?;
+    job_search_os_backend::config::settings::spawn_reload(db.clone());
+    // AI gateway: online providers (keys decrypted in memory) and task routes.
+    if let Err(error) = job_search_os_backend::ai::gateway::refresh(&db).await {
+        tracing::warn!(%error, "AI gateway configuration could not be loaded; Ollama-only until the next refresh");
+    }
+    job_search_os_backend::ai::gateway::spawn_refresh(db.clone());
 
     job_search_os_backend::ai::init(db.clone());
     // Leader election (PostgreSQL advisory lock): only the leader runs the
@@ -50,15 +71,16 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("Another instance is the leader: background work stays there");
     }
     if job_search_os_backend::ai::workers_mode() {
-        let workers = job_search_os_backend::ai::worker_creds().len();
-        tracing::info!(workers, "AI_EXECUTION=workers: Ollama calls are executed by registered workers");
-        if workers == 0 {
-            tracing::warn!("AI_WORKERS is empty: AI work will wait until a worker is configured");
+        let env_workers = job_search_os_backend::ai::worker_creds().len() as i64;
+        let provisioned = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM ai_workers WHERE secret_hash IS NOT NULL")
+            .fetch_one(&db)
+            .await
+            .unwrap_or(0);
+        tracing::info!(env_workers, provisioned, "AI_EXECUTION=workers: Ollama calls are executed by registered workers");
+        if env_workers + provisioned == 0 {
+            tracing::warn!("No AI worker credentials (AI_WORKERS or Operations → Configuration): AI work will wait");
         }
     }
-    // Runtime configuration overrides (Operations → Configuration).
-    job_search_os_backend::config::settings::reload(&db).await.context("Failed to load configuration overrides")?;
-    job_search_os_backend::config::settings::spawn_reload(db.clone());
     if job_search_os_backend::auth::needs_setup(&db).await.unwrap_or(false) {
         tracing::warn!("No user accounts yet: open the app and complete setup with SETUP_TOKEN (existing data is assigned to that administrator)");
     }
@@ -94,7 +116,8 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("Application listening at http://{}", address);
 
-    axum::serve(listener, app)
+    // Peer addresses feed the rate limiter (audit A-04).
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("HTTP server failed")?;

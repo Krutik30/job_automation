@@ -1,0 +1,16 @@
+/* Shared feedback primitives; colours come from styles/theme.css tokens. */
+.ui-busy { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--brand); background: var(--brand-2); border-radius: var(--radius-sm); padding: 9px 12px; margin: 0 0 12px; }
+.ui-spinner { width: 14px; height: 14px; border: 2px solid var(--brand-2); border-top-color: var(--brand); border-radius: 50%; display: inline-block; animation: ui-spin .8s linear infinite; }
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ui-spinner { animation: none; } }
+.ui-notice { border-radius: var(--radius-sm); padding: 10px 12px; margin: 0 0 12px; font-size: 14px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.ui-notice-error { background: var(--bad-bg); color: var(--bad); }
+.ui-notice-success { background: var(--ok-bg); color: var(--ok); }
+.ui-notice-warning { background: var(--warn-bg); color: var(--warn); }
+.ui-notice-info { background: var(--surface-2); color: var(--text-2); }
+.ui-badge { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.ui-badge-neutral { background: var(--surface-2); color: var(--text-2); }
+.ui-badge-ok { background: var(--ok-bg); color: var(--ok); }
+.ui-badge-warn { background: var(--warn-bg); color: var(--warn); }
+.ui-badge-bad { background: var(--bad-bg); color: var(--bad); }
+.ui-badge-brand { background: var(--brand-2); color: var(--brand); }

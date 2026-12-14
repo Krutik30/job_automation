@@ -20,6 +20,10 @@ use sqlx::{FromRow, PgPool};
 use std::{future::Future, sync::OnceLock, time::Duration};
 use uuid::Uuid;
 
+pub mod crypto;
+pub mod gateway;
+pub mod providers;
+
 /// Execution preferences:
 /// - `local_only` / `cloud_only`: only workers of that kind (waits otherwise),
 /// - `local_preferred` / `cloud_preferred`: that kind first, the other as fallback,
@@ -295,26 +299,42 @@ pub async fn update_settings(pool: &PgPool, u: SettingsUpdate) -> Result<Effecti
 
 const ONLINE: &str = "w.enabled AND w.last_heartbeat_at > NOW() - make_interval(secs => 45)";
 
-/// An enabled, online worker can run `model`, is allowed, and (for strict
-/// policies) is of the required kind.
-pub async fn available(pool: &PgPool, model: Option<&str>, allowed: &[String], policy: &str) -> Result<bool, sqlx::Error> {
+/// Task purposes a compute node can advertise (`WORKER_TASK_TYPES`).
+pub const PURPOSES: &[&str] = &["jd_analysis", "resume", "resume_import", "general"];
+
+/// An enabled, online worker can run `model`, is allowed, accepts the task
+/// purpose (when given) and (for strict policies) is of the required kind.
+pub async fn available(pool: &PgPool, model: Option<&str>, allowed: &[String], policy: &str, purpose: Option<&str>) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar::<_, bool>(&format!(
         "SELECT EXISTS(SELECT 1 FROM ai_workers w WHERE {ONLINE}
             AND ($1::text IS NULL OR $1 = ANY(w.models))
             AND (cardinality($2::text[]) = 0 OR w.id = ANY($2))
-            AND ($3::text IS NULL OR w.kind = $3))"
+            AND ($3::text IS NULL OR w.kind = $3)
+            AND ($4::text IS NULL OR cardinality(w.task_types) = 0 OR $4 = ANY(w.task_types)))"
     ))
     .bind(model)
     .bind(allowed)
     .bind(policy_kind(policy))
+    .bind(purpose)
     .fetch_one(pool)
     .await
+}
+
+/// Queued tasks waiting for a worker (runaway-queue protection).
+async fn pending_count(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM ai_tasks WHERE status = 'pending'").fetch_one(pool).await
 }
 
 /// Can AI work run right now? Direct mode: Ollama configured. Workers
 /// mode: not paused and an eligible worker with the model is online.
 pub async fn ai_available() -> bool {
     let Some(cfg) = crate::jobs::ollama::config() else { return false };
+    // An online provider configured through the AI gateway also counts
+    // (whether a given task may use it is decided per call: route,
+    // consent, budget).
+    if gateway::online_configured() {
+        return true;
+    }
     if !workers_mode() {
         return true;
     }
@@ -322,7 +342,7 @@ pub async fn ai_available() -> bool {
     match effective(pool).await {
         Ok(eff) if !eff.paused => {
             let model = eff.preferred_model.clone().unwrap_or(cfg.model);
-            available(pool, Some(&model), &eff.allowed_workers, &eff.policy).await.unwrap_or(false)
+            available(pool, Some(&model), &eff.allowed_workers, &eff.policy, None).await.unwrap_or(false)
         }
         _ => false,
     }
@@ -351,7 +371,7 @@ pub async fn with_context<F: Future>(ctx: CallContext, fut: F) -> F::Output {
     CONTEXT.scope(ctx, fut).await
 }
 
-fn context() -> CallContext {
+pub fn context() -> CallContext {
     CONTEXT
         .try_with(Clone::clone)
         .unwrap_or(CallContext { purpose: "general", priority: 5, job_id: None, user_id: None })
@@ -367,10 +387,19 @@ pub enum DispatchError {
 
 /// Queue one `/api/chat` body for a worker and wait for its result.
 /// Returns Ollama's HTTP status and JSON body exactly as the worker got them.
-pub async fn dispatch(mut body: Value) -> Result<(u16, Value), DispatchError> {
+pub async fn dispatch(body: Value) -> Result<(u16, Value), DispatchError> {
+    dispatch_with_policy(body, None).await
+}
+
+/// Like [`dispatch`], with the worker routing policy forced (the AI gateway's
+/// `local_only` / `oracle_only` task routes use `local_only` / `cloud_only`).
+pub async fn dispatch_with_policy(mut body: Value, policy: Option<&str>) -> Result<(u16, Value), DispatchError> {
     let pool = POOL.get().ok_or_else(|| DispatchError::Unavailable("AI broker not initialised".into()))?;
     let db = |e: sqlx::Error| DispatchError::Failed(format!("Database error: {e}"));
-    let eff = effective(pool).await.map_err(db)?;
+    let mut eff = effective(pool).await.map_err(db)?;
+    if let Some(p) = policy.filter(|p| POLICIES.contains(p)) {
+        eff.policy = p.to_string();
+    }
     if eff.paused {
         return Err(DispatchError::Unavailable("AI processing is paused (Operations page).".into()));
     }
@@ -378,13 +407,22 @@ pub async fn dispatch(mut body: Value) -> Result<(u16, Value), DispatchError> {
         body["model"] = json!(model);
     }
     let model = body.get("model").and_then(Value::as_str).map(str::to_string);
-    if !available(pool, model.as_deref(), &eff.allowed_workers, &eff.policy).await.map_err(db)? {
+    let ctx = context();
+    if !available(pool, model.as_deref(), &eff.allowed_workers, &eff.policy, Some(ctx.purpose)).await.map_err(db)? {
         return Err(DispatchError::Unavailable(format!(
-            "No AI worker with model {} is online. AI work waits until one connects.",
-            model.as_deref().unwrap_or("(any)")
+            "No AI worker with model {} that accepts {} tasks is online. AI work waits until one connects.",
+            model.as_deref().unwrap_or("(any)"),
+            ctx.purpose
         )));
     }
-    let ctx = context();
+    // Never let an offline or slow compute node build up an unbounded queue:
+    // beyond the cap, callers fall back to their rules-only result.
+    let cap = crate::config::settings::get("AI_MAX_PENDING_TASKS").and_then(|v| v.parse::<i64>().ok()).unwrap_or(200).clamp(10, 10_000);
+    if pending_count(pool).await.map_err(db)? >= cap {
+        return Err(DispatchError::Unavailable(format!(
+            "{cap} AI tasks are already waiting for a worker; new AI work is skipped until the queue drains."
+        )));
+    }
     let id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO ai_tasks (purpose, job_id, policy, preferred_worker, allowed_workers, model, priority,
                                payload, max_attempts, timeout_secs, user_id)
@@ -452,6 +490,38 @@ pub struct Heartbeat {
     /// Tasks the worker is still executing (their leases are extended).
     #[serde(default)]
     pub running: Vec<Uuid>,
+    /// Task purposes this compute node accepts (empty = all).
+    #[serde(default)]
+    pub task_types: Vec<String>,
+    /// Hardware/profile summary for the Operations page (display only).
+    #[serde(default)]
+    pub capabilities: Value,
+}
+
+/// Keep only known purposes (unknown ones would never match a task).
+pub fn clean_task_types(types: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = types.iter().map(|t| t.trim().to_ascii_lowercase()).filter(|t| PURPOSES.contains(&t.as_str())).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Bounded, display-only capability object (known keys, short values).
+pub fn clean_capabilities(v: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    let Some(obj) = v.as_object() else { return Value::Object(out) };
+    for key in ["label", "profile", "platform", "gpu", "gpu_name", "cpus", "memory_gb", "vram_gb", "max_concurrent"] {
+        match obj.get(key) {
+            Some(Value::String(s)) => {
+                out.insert(key.into(), json!(s.chars().filter(|c| !c.is_control()).take(80).collect::<String>()));
+            }
+            Some(v @ (Value::Bool(_) | Value::Number(_))) => {
+                out.insert(key.into(), v.clone());
+            }
+            _ => {}
+        }
+    }
+    Value::Object(out)
 }
 
 #[derive(Debug, Serialize)]
@@ -466,11 +536,13 @@ pub struct HeartbeatReply {
 pub async fn heartbeat(pool: &PgPool, cred: &WorkerCred, hb: Heartbeat) -> Result<HeartbeatReply, sqlx::Error> {
     let models: Vec<String> = hb.models.into_iter().filter(|m| !m.is_empty() && m.len() <= 100).take(100).collect();
     let (enabled, max_concurrent) = sqlx::query_as::<_, (bool, i32)>(
-        "INSERT INTO ai_workers (id, kind, models, ollama_version, worker_version, status_message, last_heartbeat_at)
-         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+        "INSERT INTO ai_workers (id, kind, models, ollama_version, worker_version, status_message, last_heartbeat_at,
+                                 task_types, capabilities)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7, $8)
          ON CONFLICT (id) DO UPDATE SET kind = EXCLUDED.kind, models = EXCLUDED.models,
              ollama_version = EXCLUDED.ollama_version, worker_version = EXCLUDED.worker_version,
-             status_message = EXCLUDED.status_message, last_heartbeat_at = NOW(), updated_at = NOW()
+             status_message = EXCLUDED.status_message, last_heartbeat_at = NOW(), updated_at = NOW(),
+             task_types = EXCLUDED.task_types, capabilities = EXCLUDED.capabilities
          RETURNING enabled, max_concurrent",
     )
     .bind(&cred.id)
@@ -479,6 +551,8 @@ pub async fn heartbeat(pool: &PgPool, cred: &WorkerCred, hb: Heartbeat) -> Resul
     .bind(hb.ollama_version.map(|v| v.chars().take(50).collect::<String>()))
     .bind(hb.worker_version.map(|v| v.chars().take(50).collect::<String>()))
     .bind(hb.status_message.map(|v| v.chars().take(500).collect::<String>()))
+    .bind(clean_task_types(&hb.task_types))
+    .bind(clean_capabilities(&hb.capabilities))
     .fetch_one(pool)
     .await?;
     // Extend leases of tasks this worker still runs (bounded by the timeout).
@@ -536,6 +610,7 @@ pub async fn claim(pool: &PgPool, cred: &WorkerCred, wanted: i64) -> Result<Vec<
             "EXISTS (SELECT 1 FROM ai_workers {alias} WHERE {online} {extra}
                 AND (c.model IS NULL OR c.model = ANY({alias}.models))
                 AND (cardinality(c.allowed_workers) = 0 OR {alias}.id = ANY(c.allowed_workers))
+                AND (cardinality({alias}.task_types) = 0 OR c.purpose = ANY({alias}.task_types))
                 AND (SELECT COUNT(*) FROM ai_tasks r WHERE r.worker_id = {alias}.id AND r.status = 'running') < {alias}.max_concurrent)",
             online = ONLINE.replace("w.", &format!("{alias}.")),
         )
@@ -549,6 +624,7 @@ pub async fn claim(pool: &PgPool, cred: &WorkerCred, wanted: i64) -> Result<Vec<
             WHERE c.status = 'pending'
               AND (c.model IS NULL OR c.model = ANY($3))
               AND (cardinality(c.allowed_workers) = 0 OR $1 = ANY(c.allowed_workers))
+              AND (cardinality($6::text[]) = 0 OR c.purpose = ANY($6))
               AND (c.preferred_worker IS NULL OR c.preferred_worker = $1 OR NOT {preferred_free})
               AND (c.policy = 'any_available'
                    OR (c.policy = 'local_only' AND $2 = 'local')
@@ -563,7 +639,7 @@ pub async fn claim(pool: &PgPool, cred: &WorkerCred, wanted: i64) -> Result<Vec<
         cloud_free = free("o", "AND o.kind = 'cloud'"),
         local_free = free("o", "AND o.kind = 'local'"),
     );
-    let models = sqlx::query_scalar::<_, Vec<String>>("SELECT models FROM ai_workers WHERE id = $1")
+    let (models, task_types) = sqlx::query_as::<_, (Vec<String>, Vec<String>)>("SELECT models, task_types FROM ai_workers WHERE id = $1")
         .bind(&cred.id)
         .fetch_one(pool)
         .await?;
@@ -573,6 +649,7 @@ pub async fn claim(pool: &PgPool, cred: &WorkerCred, wanted: i64) -> Result<Vec<
         .bind(&models)
         .bind(LEASE_SECS as f64)
         .bind(slots)
+        .bind(&task_types)
         .fetch_all(pool)
         .await
 }
@@ -710,8 +787,23 @@ pub async fn recover(pool: &PgPool) -> Result<u64, sqlx::Error> {
     .execute(pool)
     .await?
     .rows_affected();
+    // Retention (audit A-06): prompts and responses contain a user's job and
+    // career text. Keep them only while useful for troubleshooting.
+    sqlx::query(
+        "UPDATE ai_tasks SET payload = '{}'::jsonb, result = NULL, updated_at = NOW()
+         WHERE status IN ('completed', 'failed', 'cancelled')
+           AND completed_at < NOW() - make_interval(days => $1)
+           AND payload <> '{}'::jsonb",
+    )
+    .bind(AI_TASK_RETENTION_DAYS)
+    .execute(pool)
+    .await?;
     Ok(expired + orphaned)
 }
+
+/// Days a finished task keeps its prompt and response (then they are cleared;
+/// the task row with its metadata stays for the Operations history).
+pub const AI_TASK_RETENTION_DAYS: i32 = 7;
 
 // ---------------------------------------------------------------------------
 // Operations page
@@ -735,6 +827,13 @@ pub struct WorkerView {
     pub current_task: Option<Value>,
     /// env (AI_WORKERS) | provisioned (UI, hash stored) | revoked
     pub credential: String,
+    /// Task purposes accepted (empty = all) and advertised hardware.
+    pub task_types: Vec<String>,
+    pub capabilities: Value,
+    /// Processing history over the last 24 hours.
+    pub completed_24h: i64,
+    pub failed_24h: i64,
+    pub avg_seconds_24h: Option<f64>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -783,8 +882,17 @@ pub async fn overview(pool: &PgPool) -> Result<Overview, sqlx::Error> {
                 (SELECT jsonb_build_object('id', r.id, 'purpose', r.purpose, 'model', r.model, 'claimed_at', r.claimed_at)
                  FROM ai_tasks r WHERE r.worker_id = w.id AND r.status = 'running' ORDER BY r.claimed_at LIMIT 1) AS current_task,
                 CASE WHEN w.secret_hash IS NOT NULL THEN 'provisioned'
-                     WHEN w.provisioned_at IS NOT NULL THEN 'revoked' ELSE 'env' END AS credential
-         FROM ai_workers w ORDER BY w.kind, w.id"
+                     WHEN w.provisioned_at IS NOT NULL THEN 'revoked' ELSE 'env' END AS credential,
+                w.task_types, w.capabilities,
+                COALESCE(h.completed, 0) AS completed_24h, COALESCE(h.failed, 0) AS failed_24h, h.avg_seconds AS avg_seconds_24h
+         FROM ai_workers w
+         LEFT JOIN LATERAL (
+             SELECT COUNT(*) FILTER (WHERE t.status = 'completed') AS completed,
+                    COUNT(*) FILTER (WHERE t.status = 'failed') AS failed,
+                    (AVG(EXTRACT(EPOCH FROM (t.completed_at - t.claimed_at))) FILTER (WHERE t.status = 'completed'))::float8 AS avg_seconds
+             FROM ai_tasks t WHERE t.worker_id = w.id AND t.completed_at > NOW() - INTERVAL '24 hours'
+         ) h ON TRUE
+         ORDER BY w.kind, w.id"
     ))
     .fetch_all(pool)
     .await?;

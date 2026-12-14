@@ -1,0 +1,85 @@
+# Portable AI compute node: Ollama + the authenticated AI worker.
+#
+# The node connects OUT to the Oracle backend over HTTPS, claims AI tasks
+# through the existing worker protocol (/api/v1/worker/*), runs them on this
+# machine's Ollama and returns the results. It holds no application data:
+# no database, no user files, nothing to back up except downloaded models.
+#
+# No port is published. Ollama is reachable only by the worker on the
+# compose network; the worker opens no port at all.
+#
+#   cp .env.example .env            # then edit it
+#   ./scripts/start.sh              # or scripts\start.ps1 on Windows
+#
+# NVIDIA GPU: set COMPUTE_GPU=nvidia in .env (the start scripts then add
+# docker-compose.gpu.yml), or run
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+
+name: jsos-compute
+
+services:
+  ollama:
+    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
+    volumes:
+      # Named volume by default; set OLLAMA_MODELS_DIR to an absolute host
+      # path to keep models on a specific (large) disk.
+      - ${OLLAMA_MODELS_DIR:-ollama-models}:/root/.ollama
+    cpus: ${OLLAMA_CPU_LIMIT:-4}
+    mem_limit: ${OLLAMA_MEMORY_LIMIT:-12g}
+    networks: [compute]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
+
+  worker:
+    build:
+      context: ../../backend
+      target: worker
+    image: jsos-ai-worker:local
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      WORKER_API_URL: ${WORKER_API_URL:?Set WORKER_API_URL in .env (https://api.your-domain)}
+      WORKER_ID: ${WORKER_ID:?Set WORKER_ID in .env}
+      WORKER_SECRET_FILE: /run/secrets/worker_secret
+      WORKER_OLLAMA_URL: http://ollama:11434
+      WORKER_MAX_CONCURRENT: ${WORKER_MAX_CONCURRENT:-1}
+      WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-3}
+      WORKER_TASK_TYPES: ${WORKER_TASK_TYPES:-}
+      WORKER_MODELS: ${WORKER_MODELS:-}
+      WORKER_LABEL: ${WORKER_LABEL:-}
+      WORKER_HARDWARE_PROFILE: ${WORKER_HARDWARE_PROFILE:-}
+      WORKER_GPU: ${WORKER_GPU:-false}
+      RUST_LOG: ${RUST_LOG:-info}
+    secrets:
+      - worker_secret
+    # The worker stops claiming, waits up to 30 s for running tasks and
+    # hands unfinished ones back to the queue before exiting.
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    networks: [compute]
+
+secrets:
+  worker_secret:
+    file: ./secrets/worker_secret
+
+volumes:
+  ollama-models:
+
+networks:
+  compute:

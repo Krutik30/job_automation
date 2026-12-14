@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    JobInput, http_client, sources,
+    JobInput, sources,
     text::{decode_entities, html_to_text, truncate},
 };
 
@@ -81,10 +81,7 @@ pub fn source_from_host(host: &str) -> &'static str {
 
 pub async fn extract_from_url(url: &str) -> Result<ExtractResult, String> {
     let url = url.trim();
-    let lower = url.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Err("URL must start with http:// or https://".into());
-    }
+    super::netguard::check_url(url)?;
     let parsed = parse_url(url).ok_or("Invalid URL")?;
 
     // --- Known ATS APIs ----------------------------------------------------
@@ -133,29 +130,9 @@ pub async fn extract_from_url(url: &str) -> Result<ExtractResult, String> {
 
     // --- Generic page ------------------------------------------------------
     let source = source_from_host(&parsed.host).to_string();
-    let response = http_client()
-        .get(url)
-        .header("accept", "text/html,application/xhtml+xml")
-        .header("accept-language", "en-US,en;q=0.9")
-        .send()
-        .await
-        .map_err(|e| format!("Could not fetch the page: {e}"))?;
-
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!(
-            "The page responded with HTTP {status}. The site may block automated access — paste the job description manually."
-        ));
-    }
-    let html = response
-        .text()
-        .await
-        .map_err(|e| format!("Could not read the page: {e}"))?;
-    let html = if html.len() > 4_000_000 {
-        html.chars().take(4_000_000).collect()
-    } else {
-        html
-    };
+    // User-supplied URL: guarded against private/loopback/metadata
+    // addresses (also on redirects), body capped while streaming.
+    let html = super::netguard::fetch_page(url).await?;
 
     let mut warnings = Vec::new();
 
@@ -217,7 +194,7 @@ pub async fn extract_from_url(url: &str) -> Result<ExtractResult, String> {
 // HTML helpers
 // ---------------------------------------------------------------------------
 
-fn page_title(html: &str) -> Option<String> {
+pub(crate) fn page_title(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let start = lower.find("<title")?;
     let open_end = start + lower[start..].find('>')? + 1;
@@ -249,7 +226,7 @@ fn attr_value(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-fn meta_content(html: &str, key: &str) -> Option<String> {
+pub(crate) fn meta_content(html: &str, key: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let mut cursor = 0;
     while let Some(rel) = lower[cursor..].find("<meta") {
@@ -315,7 +292,7 @@ fn search_posting(value: &Value) -> Option<Value> {
     }
 }
 
-fn find_job_posting(html: &str) -> Option<Value> {
+pub(crate) fn find_job_posting(html: &str) -> Option<Value> {
     for block in json_ld_blocks(html) {
         let parsed = serde_json::from_str::<Value>(&block)
             .or_else(|_| serde_json::from_str::<Value>(&decode_entities(&block)))
@@ -382,7 +359,7 @@ fn number(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-fn job_posting_to_input(p: &Value) -> JobInput {
+pub(crate) fn job_posting_to_input(p: &Value) -> JobInput {
     let title = p.get("title").and_then(Value::as_str).map(|t| decode_entities(t.trim())).unwrap_or_default();
     let company = str_or_name(p.get("hiringOrganization")).map(|c| decode_entities(&c)).unwrap_or_default();
     let description = p

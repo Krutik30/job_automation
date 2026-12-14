@@ -1,5 +1,5 @@
 //! Job source adapters for public job board APIs: Greenhouse, Lever, Ashby,
-//! Recruitee, Workable (company boards) and Remotive, Jobicy, Remote OK (feeds).
+//! Recruitee, Workable, SmartRecruiters (company boards) and Remotive, Jobicy, Remote OK (feeds).
 //! Source metadata for the UI (integration status, filters, limitations,
 //! unavailable sites) lives in `jobs/catalog.rs`.
 //!
@@ -22,6 +22,7 @@ pub mod lever;
 pub mod recruitee;
 pub mod remoteok;
 pub mod remotive;
+pub mod smartrecruiters;
 pub mod workable;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -36,7 +37,7 @@ pub use self::http::{SourceContext, SourceError, SourceErrorKind};
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Company job-board sources (need a configured board identifier).
-pub const SUPPORTED_SOURCES: &[&str] = &[greenhouse::ID, lever::ID, ashby::ID, recruitee::ID, workable::ID];
+pub const SUPPORTED_SOURCES: &[&str] = &[greenhouse::ID, lever::ID, ashby::ID, recruitee::ID, workable::ID, smartrecruiters::ID];
 
 /// Free public aggregator feeds (keyword search, no board needed).
 pub const FEED_SOURCES: &[&str] = &[remotive::ID, jobicy::ID, remoteok::ID, adzuna::ID, jooble::ID];
@@ -72,7 +73,12 @@ pub fn source_name(id: &str) -> &'static str {
         ashby::ID => "Ashby",
         recruitee::ID => "Recruitee",
         workable::ID => "Workable",
+        smartrecruiters::ID => "SmartRecruiters",
         "manual" => "Manual",
+        "web" => "Employer site (web discovery)",
+        "web_search" => "Web search discovery",
+        "ats_boards" => "Company ATS boards",
+        "career_pages" => "Career page crawl",
         _ => "Other",
     }
 }
@@ -173,12 +179,13 @@ pub trait SourceAdapter: Send + Sync {
     ) -> BoxFuture<'a, Result<SourcePosting, SourceError>>;
 }
 
-static ADAPTERS: [&dyn SourceAdapter; 5] = [
+static ADAPTERS: [&dyn SourceAdapter; 6] = [
     &greenhouse::Greenhouse,
     &lever::Lever,
     &ashby::Ashby,
     &recruitee::Recruitee,
     &workable::Workable,
+    &smartrecruiters::SmartRecruiters,
 ];
 
 /// All registered adapters.

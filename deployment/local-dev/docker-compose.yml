@@ -1,0 +1,101 @@
+# OPTIONAL full local development environment: backend, frontend, a local
+# PostgreSQL, Ollama and a worker. For development and experiments only.
+#
+# Safety:
+#   * Its PostgreSQL is a separate, disposable database (volume
+#     jsos-dev-postgres). It is never synchronised with Oracle.
+#   * The backend runs with REQUIRE_LOCAL_DATABASE=true and refuses to start
+#     if DATABASE_URL points anywhere but this stack's database or localhost,
+#     so a copied production URL cannot be written from here.
+#   * Ports are bound to 127.0.0.1 only.
+#
+#   cp .env.example .env   # set the passwords/tokens
+#   docker compose up -d --build                 # backend + frontend + db
+#   docker compose --profile ai up -d --build    # + Ollama and a worker
+#
+# Frontend: http://127.0.0.1:5173   Backend: http://127.0.0.1:3000
+
+name: jsos-dev
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jsos_dev
+      POSTGRES_USER: jsos
+      POSTGRES_PASSWORD: ${DEV_DB_PASSWORD:?Set DEV_DB_PASSWORD in .env}
+    volumes: [jsos-dev-postgres:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:55432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jsos -d jsos_dev"]
+      interval: 10s
+      retries: 10
+
+  backend:
+    build: { context: ../../backend, target: backend }
+    image: jsos-backend:dev
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      APP_ENV: development
+      APP_HOST: 0.0.0.0
+      APP_PORT: "3000"
+      DEPLOYMENT_NAME: Local development (Docker)
+      DATABASE_LABEL: local dev database
+      DATABASE_URL: postgres://jsos:${DEV_DB_PASSWORD}@postgres:5432/jsos_dev
+      REQUIRE_LOCAL_DATABASE: "true"
+      SETUP_TOKEN: ${DEV_SETUP_TOKEN:?Set DEV_SETUP_TOKEN in .env}
+      CORS_ALLOWED_ORIGINS: http://127.0.0.1:5173,http://localhost:5173
+      SESSION_COOKIE_SECURE: "false"
+      FILE_STORAGE: filesystem
+      FILE_STORAGE_DIR: /data/files
+      AI_EXECUTION: ${DEV_AI_EXECUTION:-direct}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${DEV_OLLAMA_MODEL:-}
+      AI_WORKERS: ${DEV_AI_WORKERS:-}
+      ONLINE_AI_ENABLED: "false"
+      RUST_LOG: info
+    volumes: [jsos-dev-files:/data/files]
+    ports: ["127.0.0.1:3000:3000"]
+
+  frontend:
+    image: node:22-bookworm
+    working_dir: /app
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    environment:
+      VITE_PROXY_TARGET: http://backend:3000
+    volumes:
+      - ../../frontend:/app
+      # Help page source (bundled from ../docs/user-guide).
+      - ../../docs/user-guide:/docs/user-guide:ro
+      - jsos-dev-node-modules:/app/node_modules
+    ports: ["127.0.0.1:5173:5173"]
+    depends_on: [backend]
+
+  ollama:
+    profiles: [ai]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes: [jsos-dev-ollama:/root/.ollama]
+
+  worker:
+    profiles: [ai]
+    build: { context: ../../backend, target: worker }
+    image: jsos-ai-worker:local
+    restart: unless-stopped
+    depends_on: [backend, ollama]
+    environment:
+      WORKER_API_URL: http://backend:3000
+      # Plain HTTP inside this private compose network only.
+      WORKER_ALLOW_HTTP: "true"
+      WORKER_ID: ${DEV_WORKER_ID:-dev-worker}
+      WORKER_SECRET: ${DEV_WORKER_SECRET:-}
+      WORKER_OLLAMA_URL: http://ollama:11434
+      WORKER_LABEL: Local dev worker
+
+volumes:
+  jsos-dev-postgres:
+  jsos-dev-files:
+  jsos-dev-node-modules:
+  jsos-dev-ollama:

@@ -1,0 +1,27 @@
+# /etc/systemd/system/job-search-os-backup.service — nightly pg_dump (run by
+# job-search-os-backup.timer). Runs as the postgres OS user (peer auth; no
+# password needed or stored).
+[Unit]
+Description=Personal Job Search OS database backup
+Requires=postgresql.service
+After=postgresql.service
+# Uploaded files (FILE_STORAGE=filesystem) are archived by a sibling unit
+# that runs as the backend user; it does nothing when files are in the DB.
+Wants=job-search-os-files-backup.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+Environment=BACKUP_DIR=/var/backups/job-search-os
+Environment=RETENTION_DAYS=14
+Environment=DB_NAME=job_search_os
+# Optional: an off-VM copy command, e.g. OCI Object Storage (see
+# docs/deployment/ORACLE_DEPLOYMENT.md §Backups). Receives the dump path as $1.
+# Environment=BACKUP_UPLOAD_CMD=/usr/local/bin/jsos-upload-backup
+ExecStart=/opt/job-search-os/scripts/backup.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/job-search-os
+PrivateTmp=true
+UMask=0077

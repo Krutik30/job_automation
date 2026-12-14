@@ -1,0 +1,23 @@
+# /etc/systemd/system/job-search-os-files-backup.service — archive of the
+# uploaded-file volume (FILE_STORAGE=filesystem). Started together with the
+# nightly database backup (Wants= in job-search-os-backup.service). With the
+# default FILE_STORAGE=database the files are inside the pg_dump and this
+# unit exits immediately.
+[Unit]
+Description=Personal Job Search OS uploaded-file backup
+
+[Service]
+Type=oneshot
+User=jsos
+Group=jsos
+EnvironmentFile=/etc/job-search-os/backend.env
+Environment=FILES_BACKUP_DIR=/var/backups/job-search-os-files
+Environment=RETENTION_DAYS=14
+ExecStart=/opt/job-search-os/scripts/backup-files.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/job-search-os-files
+ReadOnlyPaths=/var/lib/job-search-os
+PrivateTmp=true
+UMask=0077

@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { listJobs, type Job } from '../api/jobs'
 import { createCareerRecord } from '../api/career'
 import {
-  analyzeJobDescription, applyImport, approveVersion, confirmClaim, createImport, duplicateVersion, downloadExport, extractImport,
-  fileToBase64, generateResume, getImport, getVersion, listImports, listVersions, regenerateSection, saveVersion, statusLabel,
-  type Claim, type ImportSummary, type ImportView, type JdAnalysisResponse, type JdProfile, type ResumeContent,
+  analyzeJobDescription, approveVersion, confirmClaim, duplicateVersion, downloadExport,
+  generateResume, getVersion, listVersions, regenerateSection, saveVersion, statusLabel,
+  type Claim, type JdAnalysisResponse, type JdProfile, type ResumeContent,
   type ResumeVersion, type Section, type VersionSummary,
 } from '../api/resume'
+import ResumeImport from './ResumeImport'
 import './ResumeStudio.css'
 
 interface Props {
@@ -308,7 +309,7 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
       <p className="rs-hint">Preview only — nothing is saved. Generating a resume analyzes the job again and stores the analysis with that version.</p>
     </div>}
 
-    {tab === 'import' ? <ImportPanel onClose={() => setTab('editor')} /> : !jobId ? <div className="rs-empty">
+    {tab === 'import' ? <div className="rs-import"><div className="rs-section-head"><h3>Import your existing resume</h3><button className="rs-small" onClick={() => setTab('editor')}>Back to editor</button></div><ResumeImport /></div> : !jobId ? <div className="rs-empty">
       <h3>Choose a job</h3><p>Pick a job above, or open a job in the Job Inbox and click <b>Open in Resume Studio</b>.</p>
     </div> : !version ? <div className="rs-empty">
       <h3>No resume for {selectedJob ? `${selectedJob.title} at ${selectedJob.company}` : 'this job'} yet</h3>
@@ -481,70 +482,4 @@ function ResumePreview({ content }: { content: ResumeContent }) {
       <p className="rs-page-meta">{[range(e.start_date, e.end_date), e.grade].filter(Boolean).join(' | ')}</p></div>)}</>}
     {certs.length > 0 && <><h3>Certifications</h3><ul>{certs.map(c => <li key={c.record_id}>{[c.name, c.issuer, month(c.issue_date)].filter(Boolean).join(' | ')}</li>)}</ul></>}
   </article>
-}
-
-function ImportPanel({ onClose }: { onClose: () => void }) {
-  const [imports, setImports] = useState<ImportSummary[]>([])
-  const [current, setCurrent] = useState<ImportView | null>(null)
-  const [text, setText] = useState('')
-  const [selected, setSelected] = useState<string[]>([])
-  const [busy, setBusy] = useState('')
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-
-  const refresh = useCallback(() => listImports().then(setImports).catch(() => undefined), [])
-  useEffect(() => { void refresh() }, [refresh])
-
-  async function act(label: string, fn: () => Promise<void>) {
-    setBusy(label); setError(''); setNotice('')
-    try { await fn() } catch (e) { setError(err(e, `${label} failed`)) } finally { setBusy('') }
-  }
-  const open = (v: ImportView) => { setCurrent(v); setSelected(v.proposals.filter(p => !p.duplicate_of && p.found_in_text).map(p => p.key)) }
-
-  const upload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
-    void act('Uploading', async () => {
-      const data_base64 = await fileToBase64(file)
-      open(await createImport({ file_name: file.name, content_type: file.type, data_base64 }))
-      await refresh()
-    })
-  }
-
-  return <div className="rs-import">
-    <div className="rs-section-head"><h3>Import your existing resume</h3><button className="rs-small" onClick={onClose}>Back to editor</button></div>
-    <p className="rs-hint">The original file and text are stored unchanged. Ollama extracts records for your review; nothing is added to your profile until you choose. Existing records are never duplicated.</p>
-    {busy && <div className="rs-busy"><span className="rs-spinner" />{busy}…</div>}
-    {error && <div className="alert alert-error"><p>{error}</p></div>}
-    {notice && <div className="alert alert-success"><p>{notice}</p></div>}
-    <div className="rs-import-inputs">
-      <label className="rs-secondary">Upload .docx / .txt<input type="file" accept=".docx,.txt,.md,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden onChange={upload} /></label>
-      <span>or paste the text (use this for PDF resumes):</span>
-      <textarea rows={5} value={text} onChange={e => setText(e.target.value)} placeholder="Paste your resume text…" />
-      <button className="rs-primary" disabled={text.trim().length < 50 || !!busy} onClick={() => void act('Importing', async () => { open(await createImport({ text })); setText(''); await refresh() })}>Import pasted text</button>
-    </div>
-    {imports.length > 0 && <ul className="rs-import-list">{imports.map(i => <li key={i.id}>
-      <button className="link" onClick={() => void act('Loading', async () => open(await getImport(i.id)))}>{i.file_name ?? 'Pasted text'} · {new Date(i.created_at).toLocaleString()} · {i.extraction_status.replace('_', ' ')}</button></li>)}</ul>}
-    {current && <div className="rs-import-view">
-      <h4>{current.file_name ?? 'Pasted text'} {current.has_file && <small>(original file stored)</small>}</h4>
-      <details><summary>Original text (read-only)</summary><pre>{current.original_text}</pre></details>
-      <button className="rs-primary" disabled={!!busy} onClick={() => void act('Extracting with Ollama', async () => open(await extractImport(current.id)))}>
-        {current.proposals.length ? 'Re-extract with AI' : 'Extract records with AI'}</button>
-      {current.extraction_error && <p className="rs-gap">{current.extraction_error}</p>}
-      {current.proposals.length > 0 && <>
-        <table className="rs-proposals"><tbody>{current.proposals.map(p => <tr key={p.key} className={p.duplicate_of ? 'dup' : ''}>
-          <td><input type="checkbox" disabled={!!p.duplicate_of} checked={selected.includes(p.key)}
-            onChange={e => setSelected(s => e.target.checked ? [...s, p.key] : s.filter(k => k !== p.key))} /></td>
-          <td><span className="ev-kind">{p.kind}</span> {p.label}</td>
-          <td>{p.duplicate_of ? 'Already in your profile' : p.found_in_text ? 'Found in resume text' : '⚠ Not found verbatim in the resume — check it'}</td>
-        </tr>)}</tbody></table>
-        <button className="rs-primary" disabled={!selected.length || !!busy} onClick={() => void act('Adding to profile', async () => {
-          const r = await applyImport(current.id, selected)
-          open(r.import)
-          setNotice(`Added ${r.inserted.length} record(s) to your profile.${r.skipped.length ? ` Skipped: ${r.skipped.join(' ')}` : ''} Reload My Profile to see them.`)
-        })}>Add {selected.length} selected to my profile</button>
-      </>}
-    </div>}
-  </div>
 }

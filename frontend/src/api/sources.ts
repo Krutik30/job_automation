@@ -1,8 +1,8 @@
 import { request, type Job } from './jobs'
 
 /** Source catalog (GET /sources/catalog): integrated and evaluated sources. */
-export type Integration = 'integrated' | 'partner_only' | 'manual_link'
-export type SourceKind = 'feed' | 'company_board' | 'job_site'
+export type Integration = 'integrated' | 'partner_only' | 'manual_link' | 'pending' | 'credentials_required' | 'partial' | 'unsupported'
+export type SourceKind = 'feed' | 'company_board' | 'job_site' | 'discovery'
 
 export interface SourceSync {
   source: string

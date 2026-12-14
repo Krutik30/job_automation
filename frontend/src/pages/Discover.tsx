@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { searchJobs, type JobSort, type PostedWithin } from '../api/discovery'
 import { listSearchProfiles, patchJob, sourceName, type Job, type SearchProfile } from '../api/jobs'
+import DiscoveryDashboard from '../components/DiscoveryDashboard'
 import DiscoveryStatusBar from '../components/DiscoveryStatusBar'
 import JobCard from '../components/JobCard'
 import JobDetail from '../components/JobDetail'
@@ -207,6 +208,10 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
           </div>
         </header>
         <DiscoveryStatusBar onFinished={refresh} compact />
+        <details className="coverage-details">
+          <summary>Discovery coverage — methods, sources, queries and quotas</summary>
+          <DiscoveryDashboard />
+        </details>
         <div className="search-box">
           <input type="search" value={filters.q} onChange={(e) => set('q', e.target.value)} placeholder="Search title, company, location…" aria-label="Search jobs" />
         </div>

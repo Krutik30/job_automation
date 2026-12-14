@@ -14,19 +14,20 @@ pub mod intelligence;
 pub mod jd_extract;
 pub mod locations;
 pub mod matching;
+pub mod netguard;
 pub mod ollama;
 pub mod profiles;
 pub mod search;
 pub mod skills;
 pub mod sources;
 pub mod text;
+pub mod web;
 pub mod worker;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
-use std::{sync::OnceLock, time::Duration};
 use uuid::Uuid;
 
 pub const JOB_STATUSES: &[&str] = &[
@@ -111,6 +112,10 @@ pub struct JobListItem {
     pub lifecycle_override: Option<String>,
     /// Number of source postings linked to this canonical job.
     pub source_count: i64,
+    /// json_ld | html_text (web discovery); None for API sources.
+    pub extraction_method: Option<String>,
+    /// high | low (low = no structured data; check the details).
+    pub extraction_confidence: Option<String>,
     /// Job Fit confidence (high | medium | low) of the stored analysis.
     pub fit_confidence: Option<String>,
     // --- Milestone 3 -----------------------------------------------------
@@ -332,21 +337,19 @@ pub fn normalize_url(url: &str) -> String {
     }
 }
 
-pub fn http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(25))
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::limited(6))
-            .user_agent(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-                 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-            )
-            .build()
-            .expect("Failed to build HTTP client")
-    })
+/// Keep a URL from an external feed only when it is an absolute http(s)
+/// URL (audit A-03: `javascript:` / `data:` links must never reach the UI).
+pub fn safe_http_url(url: Option<&str>) -> Option<String> {
+    let u = url?.trim();
+    let lower = u.to_ascii_lowercase();
+    let ok = (lower.starts_with("https://") || lower.starts_with("http://"))
+        && u.len() <= 2048
+        && !u.chars().any(|c| c.is_control() || c.is_whitespace());
+    ok.then(|| u.to_string())
 }
+
+// User-supplied URLs are fetched only through `netguard::guarded_client`
+// (private/loopback/metadata addresses refused; audit A-01).
 
 #[cfg(test)]
 mod tests {
@@ -358,6 +361,16 @@ mod tests {
             fingerprint("Acme, Inc.", "Senior Software Engineer (Backend)"),
             fingerprint("ACME", "senior software engineer - backend")
         );
+    }
+
+    #[test]
+    fn feed_urls_must_be_http() {
+        assert_eq!(safe_http_url(Some(" https://x.example/apply ")).as_deref(), Some("https://x.example/apply"));
+        assert_eq!(safe_http_url(Some("javascript:alert(1)")), None);
+        assert_eq!(safe_http_url(Some("JaVaScRiPt:alert(1)")), None);
+        assert_eq!(safe_http_url(Some("data:text/html,<script>")), None);
+        assert_eq!(safe_http_url(Some("https://x.example/a b")), None);
+        assert_eq!(safe_http_url(None), None);
     }
 
     #[test]

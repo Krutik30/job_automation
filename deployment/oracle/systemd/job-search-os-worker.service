@@ -1,0 +1,41 @@
+# /etc/systemd/system/job-search-os-worker.service — Oracle AI worker (Option
+# B/C). Runs next to Ollama on the VM and talks to the backend over its API
+# only (no database access). Separate, unprivileged user.
+[Unit]
+Description=Personal Job Search OS AI worker (Oracle)
+After=network-online.target ollama.service job-search-os.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jsos-worker
+Group=jsos-worker
+WorkingDirectory=/opt/job-search-os/current
+# The worker reads this file itself (root:jsos-worker, 0640).
+Environment=WORKER_ENV_FILE=/etc/job-search-os/worker.env
+ExecStart=/opt/job-search-os/current/ai_worker
+Restart=always
+RestartSec=10
+# SIGTERM → unfinished tasks are released back to the queue.
+KillSignal=SIGTERM
+TimeoutStopSec=45
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

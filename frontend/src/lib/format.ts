@@ -80,3 +80,11 @@ export function locationMatches(filter: string, job: Job): boolean {
   const aliases = CITY_ALIASES[filter]
   return aliases ? aliases.some((a) => word(loc, a)) : loc.includes(filter.toLowerCase())
 }
+
+/** Only absolute http(s) links from job data reach `href`, `location` or
+ *  `window.open` (audit A-03: never `javascript:` / `data:`). */
+export function safeUrl(url?: string | null): string | null {
+  if (!url) return null
+  const u = url.trim()
+  return /^https?:\/\/[^\s]+$/i.test(u) ? u : null
+}

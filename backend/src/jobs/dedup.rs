@@ -1,6 +1,6 @@
 //! Conservative duplicate and repost detection for discovered postings.
 //!
-//! Rules (see `docs/job-intelligence.md`):
+//! Rules (see `docs/ai/job-intelligence.md`):
 //! - Same source + same source id → the same posting (handled by the caller).
 //! - Same normalized posting/application URL → duplicate (`same_url`).
 //! - Same company + title fingerprint AND compatible location AND both

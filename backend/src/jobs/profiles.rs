@@ -537,7 +537,7 @@ impl fmt::Display for ProfileError {
 }
 
 /// Career skill names and project technologies (for `in_career_profile`).
-async fn career_skill_names(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+pub(crate) async fn career_skill_names(pool: &PgPool, user_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar::<_, String>(
         "SELECT s.name::text FROM skills s JOIN user_profiles u ON u.id = s.profile_id WHERE u.user_id = $1
          UNION

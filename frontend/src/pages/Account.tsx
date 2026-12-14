@@ -13,6 +13,7 @@ import {
   type User,
 } from '../api/auth'
 import { ACTIVE_BACKEND } from '../api/config'
+import AiPrivacyCard from '../components/AiPrivacyCard'
 import { relative, when } from '../lib/format'
 
 /** The signed-in user's account on THIS backend: password, sessions and
@@ -80,6 +81,8 @@ export default function Account({ user, onRefresh }: { user: User; onRefresh: ()
       {notice && <div className="alert alert-success" role="status"><p>{notice}</p></div>}
 
       <PasswordCard onChanged={() => { onRefresh(); void act(async () => undefined, 'Password changed. Your other sessions were signed out.') }} onError={setError} />
+
+      <AiPrivacyCard />
 
       <section className="review-card">
         <h3>Preferences</h3>

@@ -67,3 +67,67 @@ export function searchJobs(q: JobQuery = {}) {
   if (q.postedWithinDays) params.set('posted_within_days', String(q.postedWithinDays))
   return request<Job[]>(`/jobs?${params.toString()}`)
 }
+
+// --- Discovery dashboard (GET /discovery/dashboard) -------------------------
+
+export interface DiscoveryLayer {
+  id: 'web_search' | 'ats_boards' | 'career_pages'
+  name: string
+  active: boolean
+  detail: string
+}
+export interface ProviderUsage {
+  provider: string
+  requests_today: number
+  daily_limit: number
+  results_today: number
+  rate_limited_today: number
+  errors_today: number
+  last_error?: string | null
+  last_success_at?: string | null
+}
+export interface RegistrySummary {
+  kind: 'ats_board' | 'career_site'
+  source: string
+  total: number
+  active: number
+  empty: number
+  failing: number
+  blocked: number
+  discovered_24h: number
+  last_success_at?: string | null
+}
+export interface SourceTotals {
+  source: string
+  name: string
+  runs: number
+  failed_runs: number
+  fetched: number
+  valid: number
+  accepted: number
+  inserted: number
+  duplicates: number
+  rejected: number
+  failed: number
+  last_success_at?: string | null
+  last_error?: string | null
+  discovery: Partial<Record<
+    'queries' | 'search_results' | 'boards_discovered' | 'sites_discovered' | 'boards_synced' | 'sites_crawled' |
+    'pages_inspected' | 'restricted_skipped' | 'robots_blocked' | 'extraction_failures' | 'low_confidence' |
+    'expired' | 'rate_limited', number
+  >> & { quota_exhausted?: boolean }
+}
+export interface DiscoveryDashboard {
+  layers: DiscoveryLayer[]
+  providers: ProviderUsage[]
+  registry: RegistrySummary[]
+  runs_considered: number
+  sources: SourceTotals[]
+  unique_jobs: Array<{ source: string; jobs: number; seen_7d: number }>
+  profiles: Array<{ profile_id: string; name: string; matched_jobs: number; sources: number }>
+  analysis_queued: number
+  expired_jobs: number
+  low_confidence_jobs: number
+}
+
+export const getDiscoveryDashboard = () => request<DiscoveryDashboard>('/discovery/dashboard')

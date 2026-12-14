@@ -13,6 +13,7 @@ import { href, navigate, useRoute, type Route } from './lib/router'
 import Applications from './pages/Applications'
 import CareerProfile from './pages/CareerProfile'
 import Discover from './pages/Discover'
+import Help from './pages/Help'
 import Home from './pages/Home'
 import Insights from './pages/Insights'
 import InterviewStudio from './pages/InterviewStudio'
@@ -20,7 +21,7 @@ import SavedJobs from './pages/SavedJobs'
 import { useOnline } from './pwa'
 
 /** Product navigation. Source management is intentionally absent: sources
- *  are managed automatically by the backend (see docs/automated-discovery.md). */
+ *  are managed automatically by the backend (see docs/discovery/automated-discovery.md). */
 const NAV: Array<{ route: Route; label: string; icon: string; group: 'search' | 'career' | 'system'; admin?: boolean }> = [
   { route: 'home', label: 'Home', icon: '⌂', group: 'search' },
   { route: 'discover', label: 'Discover', icon: '⌕', group: 'search' },
@@ -33,6 +34,7 @@ const NAV: Array<{ route: Route; label: string; icon: string; group: 'search' | 
   { route: 'operations', label: 'Operations', icon: '⚙', group: 'system' },
   { route: 'users', label: 'Users', icon: '👥', group: 'system', admin: true },
   { route: 'account', label: 'Account', icon: '☺', group: 'system' },
+  { route: 'help', label: 'Help', icon: '?', group: 'system' },
 ]
 const BOTTOM: Route[] = ['home', 'discover', 'saved', 'applications']
 
@@ -164,6 +166,7 @@ function Workspace({ user, onRefresh }: { user: User; onRefresh: () => void }) {
           {route === 'insights' && <Insights />}
           {route === 'operations' && <Operations user={user} />}
           {route === 'account' && <Account user={user} onRefresh={onRefresh} />}
+          {route === 'help' && <Help isAdmin={user.role === 'admin'} />}
           {route === 'users' && (user.role === 'admin' ? <AdminUsers me={user} /> : <p className="muted">Only administrators can manage users.</p>)}
         </main>
       </div>

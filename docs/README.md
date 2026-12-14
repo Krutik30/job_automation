@@ -1,8 +1,9 @@
 # Personal Job Search OS — Documentation
 
-A local-first, single-user, AI-assisted job search and career management
-application: Rust/Axum backend, React/Vite frontend, PostgreSQL, optional
-local Ollama.
+A private, multi-user, AI-assisted job search and career management
+application: Rust/Axum backend on Oracle Cloud, React/Vite frontend on
+Vercel, one canonical PostgreSQL database, AI through a gateway (local or
+remote Ollama compute nodes, optionally Gemini/OpenAI/Claude with consent).
 
 ## Project purpose
 
@@ -70,31 +71,28 @@ Or `.\scripts\dev.ps1` to open both.
 
 ## Documentation index
 
-| Document | Contents |
-|---|---|
-| [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) | Objectives, requirements, audience, use cases, scope |
-| [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) | Architecture, components, flows, diagrams |
-| [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) | Every important folder and file |
-| [DATABASE_DOCUMENTATION.md](DATABASE_DOCUMENTATION.md) | Tables, keys, indexes, ERD, migrations |
-| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | All endpoints, bodies, responses, errors |
-| [FEATURES_DOCUMENTATION.md](FEATURES_DOCUMENTATION.md) | Every feature with workflow, logic, files, status |
-| [SETUP_AND_INSTALLATION.md](SETUP_AND_INSTALLATION.md) | Local setup and setup troubleshooting |
-| [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) | Every configuration variable |
-| [DEVELOPMENT_GUIDELINES.md](DEVELOPMENT_GUIDELINES.md) | Conventions, checklists, Git workflow |
-| [TESTING_DOCUMENTATION.md](TESTING_DOCUMENTATION.md) | Test inventory, commands, gaps |
-| [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) | Build, serve, monitor, back up |
-| [SECURITY_DOCUMENTATION.md](SECURITY_DOCUMENTATION.md) | Security model, risks, improvements |
-| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Common errors and fixes |
-| [CHANGELOG.md](CHANGELOG.md) | Reconstructed history and template |
-| [CODEBASE_HEALTH_REPORT.md](CODEBASE_HEALTH_REPORT.md) | Code quality issues with severity |
-| [FEATURE_TRACKER.md](FEATURE_TRACKER.md) | Feature status table |
-| [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md) | Ordered task list |
-| [AI_CONTEXT.md](AI_CONTEXT.md) | Condensed context for AI assistants |
-| [PROJECT_RULES.md](PROJECT_RULES.md) | Rules for future changes |
-| [PROJECT_AUDIT_REPORT.md](PROJECT_AUDIT_REPORT.md) | Health, findings, unknowns, next steps |
+Technical documentation is grouped by topic. The end-user manual is separate
+([user-guide/](user-guide/README.md)) and is also shown in the app under
+**Help**.
 
-Older documents (kept; partly outdated — see the audit report):
-[architecture.md](architecture.md), [development.md](development.md),
-[roadmap.md](roadmap.md), [job-discovery.md](job-discovery.md),
-[resume-studio.md](resume-studio.md). The last two still hold the most
-detailed design notes for their features.
+| Folder | Documents |
+|---|---|
+| [getting-started/](getting-started/) | [PROJECT_OVERVIEW](getting-started/PROJECT_OVERVIEW.md) · [SETUP_AND_INSTALLATION](getting-started/SETUP_AND_INSTALLATION.md) · [FEATURES_DOCUMENTATION](getting-started/FEATURES_DOCUMENTATION.md) |
+| [user-guide/](user-guide/README.md) | End-user manual, 24 topics in 8 chapters (rendered by the Help page) |
+| [architecture/](architecture/) | [SYSTEM_ARCHITECTURE](architecture/SYSTEM_ARCHITECTURE.md) (canonical) · [PROJECT_STRUCTURE](architecture/PROJECT_STRUCTURE.md) · [FILE_STORAGE](architecture/FILE_STORAGE.md) · [architecture.md](architecture/architecture.md) (older design notes) |
+| [backend/](backend/) | [API_DOCUMENTATION](backend/API_DOCUMENTATION.md) · [resume-studio](backend/resume-studio.md) · [application-pipeline](backend/application-pipeline.md) |
+| [frontend/](frontend/) | [mobile-pwa](frontend/mobile-pwa.md) |
+| [database/](database/) | [DATABASE_DOCUMENTATION](database/DATABASE_DOCUMENTATION.md) |
+| [ai/](ai/) | [AI_GATEWAY](ai/AI_GATEWAY.md) · [distributed-ai](ai/distributed-ai.md) · [job-intelligence](ai/job-intelligence.md) |
+| [discovery/](discovery/) | [job-discovery](discovery/job-discovery.md) · [automated-discovery](discovery/automated-discovery.md) · [SOURCE_COVERAGE](discovery/SOURCE_COVERAGE.md) · [source-adapters](discovery/source-adapters.md) · [indian-sources](discovery/indian-sources.md) |
+| [deployment/](deployment/) | [DEPLOYMENT_ARCHITECTURE](deployment/DEPLOYMENT_ARCHITECTURE.md) · [ORACLE_DEPLOYMENT](deployment/ORACLE_DEPLOYMENT.md) (canonical production guide) · [COMPUTE_NODES](deployment/COMPUTE_NODES.md) · [OLLAMA_WORKER_SETUP](deployment/OLLAMA_WORKER_SETUP.md) · [VERCEL_CONFIGURATION](deployment/VERCEL_CONFIGURATION.md) · [environments](deployment/environments.md) · [ENVIRONMENT_VARIABLES](deployment/ENVIRONMENT_VARIABLES.md) · [DEPLOYMENT_GUIDE](deployment/DEPLOYMENT_GUIDE.md) (general/local) · [deployment-oracle](deployment/deployment-oracle.md) (redirect) |
+| [security/](security/) | [SECURITY_DOCUMENTATION](security/SECURITY_DOCUMENTATION.md) |
+| [operations/](operations/) | [TROUBLESHOOTING](operations/TROUBLESHOOTING.md) (technical; user troubleshooting is in the user guide) |
+| [engineering/](engineering/) | [PROJECT_REFINEMENT](engineering/PROJECT_REFINEMENT.md) (latest review) · [PROJECT_AUDIT_REPORT](engineering/PROJECT_AUDIT_REPORT.md) · [CODEBASE_HEALTH_REPORT](engineering/CODEBASE_HEALTH_REPORT.md) · [DEVELOPMENT_GUIDELINES](engineering/DEVELOPMENT_GUIDELINES.md) (canonical; [development.md](engineering/development.md) older) · [PROJECT_RULES](engineering/PROJECT_RULES.md) · [TESTING_DOCUMENTATION](engineering/TESTING_DOCUMENTATION.md) · [FEATURE_TRACKER](engineering/FEATURE_TRACKER.md) · [DEVELOPMENT_ROADMAP](engineering/DEVELOPMENT_ROADMAP.md) (canonical; [roadmap.md](engineering/roadmap.md) older) |
+| [decisions/](decisions/README.md) | Architecture decision records (canonical database, compute nodes, file storage, no new infrastructure, resume onboarding) |
+| this folder | [AI_CONTEXT](AI_CONTEXT.md) (condensed context for AI assistants) · [CHANGELOG](CHANGELOG.md) |
+
+Deployment kits live outside `docs/`: [deployment/oracle](../deployment/oracle/README.md),
+[deployment/compute-node](../deployment/compute-node/README.md),
+[deployment/local-dev](../deployment/local-dev/README.md),
+[deployment/windows-worker](../deployment/windows-worker/).

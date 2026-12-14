@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod profile;
 pub mod resume;
 pub mod state;
+pub mod storage;
 
 use axum::{Router, routing::get};
 use state::AppState;
@@ -31,6 +32,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/auth/sessions", get(api::auth::sessions))
         .route("/api/v1/auth/sessions/{id}", axum::routing::delete(api::auth::revoke_session))
         .route(
+            "/api/v1/account/ai",
+            get(api::ai_gateway::get_account_ai).put(api::ai_gateway::update_account_ai),
+        )
+        .route(
             "/api/v1/account/settings",
             get(api::auth::get_settings).put(api::auth::update_settings),
         )
@@ -41,6 +46,7 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/v1/admin/users/{id}", axum::routing::put(api::admin::update_user))
         .route("/api/v1/admin/users/{id}/reset", axum::routing::post(api::admin::issue_reset))
+        .route("/api/v1/admin/users/{id}/ai-limit", axum::routing::put(api::ai_gateway::set_user_limit))
         .route(
             "/api/v1/admin/users/{id}/revoke-sessions",
             axum::routing::post(api::admin::revoke_sessions),
@@ -173,6 +179,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/ai/status", get(api::search::ai_status))
         // Automated discovery (Milestone 3).
         .route("/api/v1/discovery/status", get(api::discovery::status))
+        .route("/api/v1/discovery/dashboard", get(api::discovery::dashboard))
         .route("/api/v1/discovery/cycles", get(api::discovery::cycles))
         .route("/api/v1/discovery/run", axum::routing::post(api::discovery::run_now))
         .route("/api/v1/discovery/retry", axum::routing::post(api::discovery::retry_failed))
@@ -192,6 +199,16 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/system", get(api::system::info))
         .route("/api/v1/ai/overview", get(api::workers::overview))
         .route("/api/v1/ai/settings", axum::routing::put(api::workers::update_settings))
+        // AI gateway (admin): online providers, task routes, usage.
+        .route("/api/v1/ai/providers", get(api::ai_gateway::list_providers))
+        .route("/api/v1/ai/providers/{id}", axum::routing::put(api::ai_gateway::update_provider))
+        .route(
+            "/api/v1/ai/providers/{id}/key",
+            axum::routing::put(api::ai_gateway::set_key).delete(api::ai_gateway::delete_key),
+        )
+        .route("/api/v1/ai/providers/{id}/test", axum::routing::post(api::ai_gateway::test_provider))
+        .route("/api/v1/ai/routes/{task}", axum::routing::put(api::ai_gateway::update_route))
+        .route("/api/v1/ai/usage", get(api::ai_gateway::usage))
         .route("/api/v1/ai/workers", axum::routing::post(api::workers::provision))
         .route("/api/v1/ai/workers/{id}", axum::routing::put(api::workers::update_worker))
         .route("/api/v1/ai/workers/{id}/credentials", axum::routing::delete(api::workers::revoke))
@@ -235,7 +252,14 @@ pub fn create_router(state: AppState) -> Router {
                 .post(api::resume::create_import)
                 .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
-        .route("/api/v1/resume/imports/{id}", get(api::resume::get_import))
+        .route(
+            "/api/v1/resume/imports/{id}",
+            get(api::resume::get_import).delete(api::resume::delete_import),
+        )
+        .route(
+            "/api/v1/resume/imports/{id}/file",
+            get(api::resume::download_import_file).delete(api::resume::delete_import_file),
+        )
         .route(
             "/api/v1/resume/imports/{id}/extract",
             axum::routing::post(api::resume::extract_import),
