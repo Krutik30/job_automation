@@ -15,6 +15,18 @@ analysis, resume writing, resume import):
 - **Online AI providers** — Google Gemini, OpenAI or Anthropic Claude — used
   only when the administrator enabled them **and** you allowed that provider.
 
+Some servers run with **AI switched off** (for example a small cloud
+server). Then nothing is sent to any AI; every feature uses its rules-based
+or manual option, and buttons that need AI say so. **System configuration**
+shows whether AI is available on the backend you use. A phone never needs a
+model of its own.
+
+By default the app runs in **hybrid** mode: its own rules analyse every job,
+and AI is only asked about parts of a job description the rules could not
+work out — never just because a job scores low. Optional **search by
+meaning** (embeddings) can help find related records; it never proves a
+skill. See **Help → Rules, hybrid and AI-enhanced processing**.
+
 When a task is set to a single provider, it uses only that provider; if it is
 not available the app falls back to its rules-only result rather than sending
 your data somewhere else. Which provider answered does not change how claims

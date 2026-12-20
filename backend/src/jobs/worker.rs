@@ -451,6 +451,10 @@ pub fn spawn_watchdog(pool: PgPool) {
             if let Err(error) = watchdog_tick(&pool).await {
                 tracing::warn!(%error, "Analysis watchdog check failed");
             }
+            // India / Global: classify older jobs a little at a time.
+            if let Err(error) = super::search::classify_unclassified(&pool, 200).await {
+                tracing::warn!(%error, "Region classification batch failed");
+            }
         }
     });
 }

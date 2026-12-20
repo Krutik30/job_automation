@@ -26,7 +26,9 @@ Career profile ──▶ Search profiles ──▶ Discovery ──▶ Ranked jo
 The menu on the left (on a phone: the ☰ button and the bar at the bottom) has
 three groups: **Job search** (Home, Discover, Saved jobs, Applications),
 **Career** (Resume Studio, Interview Studio, Career profile, Career insights)
-and **System** (Operations, Account, Help).
+and **System** (System configuration, Operations, Account, Help). **Help**
+is a searchable Help Centre with step-by-step articles, a glossary and this
+full guide; the **?** links on many screens open the matching article.
 
 ## Account creation, login and security
 

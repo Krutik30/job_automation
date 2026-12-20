@@ -25,13 +25,16 @@ Never point `FILE_STORAGE_DIR` at a container's writable layer, a temporary
 directory or a compute node. On Oracle, systemd's `StateDirectory` makes
 `/var/lib/job-search-os` the only writable path of the backend.
 
-**OCI Object Storage (designed, not implemented).** A third backend would
-implement the same four operations (`write`, `read`, `remove`, `load`) against
-OCI Object Storage's S3-compatible API with a private bucket, customer secret
-keys held only in the backend environment, server-side encryption, and
-downloads streamed through the backend (no public or pre-authenticated URLs
-for private documents). Add it when files outgrow the VM's disk; rows already
-carry `storage_backend`, so both can coexist during a migration.
+**OCI Object Storage (`FILE_STORAGE=object`, implemented Dec 2026).**
+`storage/object.rs` talks to OCI Object Storage's S3-compatible API with
+AWS Signature V4 (no new dependency): a **private** bucket, customer secret
+keys held only in the backend environment (`OBJECT_STORAGE_*`), and every
+download streamed through the backend after the ownership check (no public
+or pre-authenticated URLs). Enable server-side encryption on the bucket in
+OCI. Rows carry `storage_backend`, so database, filesystem and object rows
+coexist; switching affects new files only. Used for uploaded resumes and for
+saved resume artifacts ([RESUME_STORE](RESUME_STORE.md)). Not verified
+against a live bucket in this change — test a round trip after configuring.
 
 ## Rules enforced in code
 

@@ -20,7 +20,7 @@ use crate::{
     errors::app_error::AppError,
     jobs::{ollama, text::truncate},
     resume::{
-        ResumeContent, export,
+        ResumeContent,
         generate::Section,
         import::{self, Proposal},
         jd::{self, JdProfile},
@@ -205,43 +205,26 @@ pub async fn duplicate_version(
 
 #[derive(Debug, Deserialize)]
 pub struct ExportQuery {
-    /// docx | pdf | txt
+    /// docx | pdf | html | txt
     pub format: String,
     /// `inline` opens in the browser (preview); default downloads.
     pub disposition: Option<String>,
 }
 
+/// `GET /resume/versions/{id}/export?format=` — the saved file for the
+/// version's current content (Resume Store). The first export of a content
+/// state renders and saves it; every later request returns the saved bytes
+/// unchanged (checksum verified), never a fresh rendering.
 pub async fn export_version(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
     Query(q): Query<ExportQuery>,
 ) -> Result<Response, AppError> {
-    let version = store::get(&state.db, user.id, id).await.map_err(store_error)?;
-    let content = version
-        .content
-        .ok_or_else(|| AppError::conflict("This version has no content yet."))?;
-    let (bytes, content_type, ext) = match q.format.to_lowercase().as_str() {
-        "docx" => (
-            export::to_docx(&content),
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "docx",
-        ),
-        "pdf" => (export::to_pdf(&content), "application/pdf", "pdf"),
-        "txt" | "text" => (export::to_text(&content).into_bytes(), "text/plain; charset=utf-8", "txt"),
-        _ => return Err(AppError::bad_request("format must be docx, pdf or txt")),
-    };
-    let file_name = export::file_name(&content, &version.job_title, ext);
-    let disposition = if q.disposition.as_deref() == Some("inline") { "inline" } else { "attachment" };
-    Ok((
-        [
-            (header::CONTENT_TYPE, content_type.to_string()),
-            (header::CONTENT_DISPOSITION, format!("{disposition}; filename=\"{file_name}\"")),
-            (header::CACHE_CONTROL, "no-store".to_string()),
-        ],
-        bytes,
-    )
-        .into_response())
+    let (artifact, bytes, _) = crate::resume::library::ensure(&state.db, user.id, id, &q.format)
+        .await
+        .map_err(crate::api::resume_library::error)?;
+    Ok(crate::api::resume_library::file_response(&artifact, bytes, q.disposition.as_deref() == Some("inline")))
 }
 
 // ---------------------------------------------------------------------------
@@ -476,15 +459,12 @@ pub async fn create_import(
         content_type = Some(format.content_type().to_string());
         size = Some(bytes.len() as i32);
         sha = Some(storage::sha256_hex(&bytes));
-        match storage::backend().map_err(AppError::internal)? {
-            storage::Backend::Database => inline = Some(bytes),
-            storage::Backend::Filesystem(dir) => {
-                let k = storage::new_key(user.id, "resume-imports", &import::safe_file_name("resume", format));
-                storage::write(&dir, &k, &bytes).await.map_err(AppError::internal)?;
-                backend = "filesystem";
-                key = Some(k);
-            }
-        }
+        let stored = storage::put(user.id, "resume-imports", &import::safe_file_name("resume", format), bytes)
+            .await
+            .map_err(AppError::internal)?;
+        backend = stored.backend;
+        key = stored.key;
+        inline = stored.inline;
     }
     let profile_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM user_profiles WHERE user_id = $1")
         .bind(user.id)
@@ -543,10 +523,17 @@ pub async fn extract_import(
     let cfg = if mode == "basic" { None } else { ollama::config() };
     let (fresh, method, model, notice) = match cfg {
         None if mode == "ai" => {
-            return Err(AppError::bad_request("AI is not configured on this backend. Use basic extraction instead."));
+            return Err(AppError::bad_request(crate::config::deployment::ai_missing_message(
+                "AI is not configured on this backend. Use basic extraction instead.",
+            )));
         }
         None => {
-            let notice = (mode == "auto").then(|| "AI is not configured, so basic text rules were used. Check every field.".to_string());
+            let notice = (mode == "auto").then(|| {
+                format!(
+                    "{} Basic text rules were used; check every field.",
+                    crate::config::deployment::ai_missing_message("AI is not configured on this backend.")
+                )
+            });
             (import::basic(&row.original_text, &master), "basic", None, notice)
         }
         Some(cfg) => {
@@ -630,11 +617,28 @@ pub struct ApplyResponse {
     pub import: ImportView,
 }
 
+/// Imported project outcome text → contribution lines (bullets stripped,
+/// duplicates removed, at most 30).
+fn outcome_lines(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim().trim_start_matches(['•', '-', '*', '·', '–', '—', '▪', '●']).trim();
+        if !t.is_empty() && t.chars().count() <= 2000 && !out.iter().any(|o| o == t) {
+            out.push(t.to_string());
+        }
+        if out.len() >= 30 {
+            break;
+        }
+    }
+    out
+}
+
 /// Write the approved proposals to the profile in one transaction. Nothing
 /// existing is changed unless the proposal is in `replace` and
 /// `confirm_replace` is true. Duplicates are re-checked against the
 /// current profile, and the import row is locked so a double submit cannot
-/// add records twice.
+/// add records twice. Imported employment lines and project outcomes become
+/// Career Library contributions traced to this import.
 pub async fn apply_import(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -684,7 +688,37 @@ pub async fn apply_import(
     let (mut written, mut skipped) = (Vec::new(), Vec::new());
     for i in order {
         let replace = req.confirm_replace && req.replace.contains(&proposals[i].key);
-        let outcome = import::apply_one(&mut tx, user.id, profile_id, &proposals[i], replace).await.map_err(AppError::internal)?;
+        // Replacing an existing employment appends new achievement lines.
+        // A line the user reworded since an earlier import (it is the
+        // first-recorded text of an active contribution with different
+        // wording) is not appended again. A line the user archived is
+        // appended, and the sync trigger restores that same contribution
+        // (with its tags, tracks, evidence and wordings).
+        let mut to_apply = proposals[i].clone();
+        if replace
+            && to_apply.kind == "experience"
+            && let Some(existing) = to_apply.duplicate_of.as_deref().and_then(|d| Uuid::parse_str(d).ok())
+            && let Some(lines) = to_apply.data.get("achievements").and_then(Value::as_array).cloned()
+        {
+            let known: Vec<String> = sqlx::query_scalar::<_, String>(
+                "SELECT source_text FROM career_contributions
+                 WHERE experience_id = $1 AND user_id = $2 AND archived_at IS NULL
+                   AND source_text IS NOT NULL AND source_text <> text",
+            )
+            .bind(existing)
+            .bind(user.id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+            let kept: Vec<Value> = lines
+                .into_iter()
+                .filter(|l| l.as_str().is_none_or(|t| !known.iter().any(|k| k.trim() == t.trim())))
+                .collect();
+            if let Some(obj) = to_apply.data.as_object_mut() {
+                obj.insert("achievements".into(), Value::Array(kept));
+            }
+        }
+        let outcome = import::apply_one(&mut tx, user.id, profile_id, &to_apply, replace).await.map_err(AppError::internal)?;
         let (record, action) = match outcome {
             import::Outcome::Added(record) => (record, "created"),
             import::Outcome::Updated(record) => (record, "updated"),
@@ -696,6 +730,64 @@ pub async fn apply_import(
         let p = &mut proposals[i];
         if p.kind == "profile" {
             profile_id = Some(record);
+        }
+        if p.kind == "experience" {
+            // Career Library: the database trigger turned new achievement
+            // lines into contributions inside this transaction (NOW() is the
+            // transaction time); record that they came from this import.
+            sqlx::query(
+                "UPDATE career_contributions SET source = 'import', source_import_id = $2
+                 WHERE experience_id = $1 AND user_id = $3 AND source = 'profile' AND created_at = NOW()",
+            )
+            .bind(record)
+            .bind(id)
+            .bind(user.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+        }
+        if p.kind == "project" {
+            // Career Library (Phase 2): each imported project outcome line
+            // becomes a selectable project contribution traced to this
+            // import. Identical lines are not repeated, lines the user
+            // reworded are not re-added, and an archived contribution with
+            // the same text is restored (keeping its associations) instead of
+            // creating a new one. Existing texts are never changed.
+            let lines = outcome_lines(p.data.get("outcomes").and_then(Value::as_str).unwrap_or(""));
+            if !lines.is_empty() {
+                sqlx::query(
+                    "UPDATE career_contributions c SET archived_at = NULL, updated_at = NOW()
+                     WHERE c.project_id = $1 AND c.user_id = $2 AND c.archived_at IS NOT NULL AND c.text = ANY($3::text[])
+                       AND c.id = (SELECT x.id FROM career_contributions x
+                                   WHERE x.project_id = $1 AND x.text = c.text ORDER BY x.archived_at DESC NULLS LAST LIMIT 1)
+                       AND NOT EXISTS (SELECT 1 FROM career_contributions y
+                                       WHERE y.project_id = $1 AND y.text = c.text AND y.archived_at IS NULL)",
+                )
+                .bind(record)
+                .bind(user.id)
+                .bind(&lines)
+                .execute(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+                sqlx::query(
+                    "INSERT INTO career_contributions (user_id, profile_id, project_id, kind, text, source, source_import_id, display_order)
+                     SELECT $3, x.profile_id, $1, 'achievement', l.t, 'import', $2,
+                            COALESCE((SELECT MAX(display_order) FROM career_contributions WHERE project_id = $1), 0) + l.ord::int
+                     FROM projects x
+                     CROSS JOIN (SELECT DISTINCT ON (t) t, ord FROM unnest($4::text[]) WITH ORDINALITY AS u(t, ord) ORDER BY t, ord) l
+                     WHERE x.id = $1
+                       AND NOT EXISTS (SELECT 1 FROM career_contributions c
+                                       WHERE c.project_id = $1
+                                         AND (c.text = l.t OR (c.archived_at IS NULL AND c.source_text = l.t)))",
+                )
+                .bind(record)
+                .bind(id)
+                .bind(user.id)
+                .bind(&lines)
+                .execute(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+            }
         }
         sqlx::query(
             "INSERT INTO resume_import_records (import_id, user_id, record_kind, record_id, proposal_key, action, source_excerpt)
@@ -728,4 +820,12 @@ pub async fn apply_import(
         .map_err(AppError::internal)?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(Json(ApplyResponse { inserted: written, skipped, import: import_row(&state, user.id, id).await?.into() }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn outcome_lines_split_bullets() {
+        assert_eq!(super::outcome_lines("• Cut costs\n- Shipped v2\n\n• Cut costs"), vec!["Cut costs", "Shipped v2"]);
+    }
 }

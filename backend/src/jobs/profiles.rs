@@ -97,6 +97,9 @@ pub struct ProfileInput {
     pub auto_analyze: bool,
     pub schedule_enabled: bool,
     pub schedule_interval_hours: i32,
+    /// india | global | all. `None` keeps the current scope (new profiles:
+    /// `india`).
+    pub discovery_scope: Option<String>,
 }
 
 impl Default for ProfileInput {
@@ -129,6 +132,7 @@ impl Default for ProfileInput {
             auto_analyze: true,
             schedule_enabled: false,
             schedule_interval_hours: 12,
+            discovery_scope: None,
         }
     }
 }
@@ -171,6 +175,8 @@ pub struct SearchProfile {
     pub auto_analyze: bool,
     pub schedule_enabled: bool,
     pub schedule_interval_hours: i32,
+    /// india | global | all
+    pub discovery_scope: String,
     pub next_run_at: Option<DateTime<Utc>>,
     pub last_run_at: Option<DateTime<Utc>>,
     pub last_run_id: Option<Uuid>,
@@ -211,6 +217,7 @@ struct ProfileRow {
     auto_analyze: bool,
     schedule_enabled: bool,
     schedule_interval_hours: i32,
+    discovery_scope: String,
     next_run_at: Option<DateTime<Utc>>,
     last_run_at: Option<DateTime<Utc>>,
     last_run_id: Option<Uuid>,
@@ -225,7 +232,7 @@ const SELECT_PROFILES: &str = "SELECT p.id, p.name, p.description, p.enabled, p.
      p.work_modes, p.employment_types, p.experience_mode, p.min_experience_years, p.max_experience_years, \
      p.salary_min, p.salary_currency, p.preferred_companies, p.excluded_companies, p.enabled_sources, \
      p.max_results_per_source, p.max_age_days, p.auto_analyze, p.schedule_enabled, \
-     p.schedule_interval_hours, p.next_run_at, p.last_run_at, p.last_run_id, \
+     p.schedule_interval_hours, p.discovery_scope, p.next_run_at, p.last_run_at, p.last_run_id, \
      r.status AS last_run_status, \
      (SELECT COUNT(*) FROM job_search_profile_matches m WHERE m.profile_id = p.id) AS matched_jobs, \
      p.created_at, p.updated_at \
@@ -273,6 +280,7 @@ fn to_view(row: ProfileRow, career_skills: &[String]) -> SearchProfile {
         auto_analyze: row.auto_analyze,
         schedule_enabled: row.schedule_enabled,
         schedule_interval_hours: row.schedule_interval_hours,
+        discovery_scope: row.discovery_scope,
         next_run_at: row.next_run_at,
         last_run_at: row.last_run_at,
         last_run_id: row.last_run_id,
@@ -321,6 +329,7 @@ impl SearchProfile {
             auto_analyze: self.auto_analyze,
             schedule_enabled: self.schedule_enabled,
             schedule_interval_hours: self.schedule_interval_hours,
+            discovery_scope: Some(self.discovery_scope.clone()),
         }
     }
 }
@@ -468,6 +477,11 @@ impl ProfileInput {
         if !(1..=168).contains(&self.schedule_interval_hours) {
             return Err("schedule_interval_hours must be between 1 and 168.".into());
         }
+        let discovery_scope = match self.discovery_scope.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+            None => None,
+            Some(s) if super::scope::valid(&s) => Some(s),
+            Some(_) => return Err("discovery_scope must be india, global or all.".into()),
+        };
 
         Ok(ProfileInput {
             name,
@@ -496,6 +510,7 @@ impl ProfileInput {
             auto_analyze: self.auto_analyze,
             schedule_enabled: self.schedule_enabled,
             schedule_interval_hours: self.schedule_interval_hours,
+            discovery_scope,
         })
     }
 }
@@ -626,7 +641,22 @@ pub async fn create(pool: &PgPool, user_id: Uuid, input: ProfileInput) -> Result
     .bind(user_id)
     .fetch_one(pool)
     .await?;
+    set_scope(pool, user_id, id, p.discovery_scope.as_deref()).await?;
     get(pool, user_id, id).await
+}
+
+/// Store the scope when one was given (separate statement so the long
+/// INSERT/UPDATE above keep their parameter numbering).
+async fn set_scope(pool: &PgPool, user_id: Uuid, id: Uuid, scope: Option<&str>) -> Result<(), sqlx::Error> {
+    if let Some(scope) = scope {
+        sqlx::query("UPDATE job_search_profiles SET discovery_scope = $3 WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(user_id)
+            .bind(scope)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Full replacement of the editable fields. The next scheduled run is kept
@@ -662,6 +692,7 @@ pub async fn update(pool: &PgPool, user_id: Uuid, id: Uuid, input: ProfileInput)
     if updated.rows_affected() == 0 {
         return Err(ProfileError::NotFound);
     }
+    set_scope(pool, user_id, id, p.discovery_scope.as_deref()).await?;
     get(pool, user_id, id).await
 }
 
@@ -791,11 +822,13 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Every word of `term` appears as a word of the job title:
-/// "backend engineer" matches "Software Engineer (Backend)".
+/// "backend engineer" matches "Software Engineer (Backend)". The versioned
+/// synonym rules (`synonyms.rs`) also accept "SDE" / "Software Developer"
+/// for "Software Engineer", "Server-side" for "Backend", and so on.
 pub fn title_matches(job_title: &str, term: &str) -> bool {
     let title_words = words(job_title);
     let wanted = words(term);
-    !wanted.is_empty() && wanted.iter().all(|w| title_words.contains(w))
+    (!wanted.is_empty() && wanted.iter().all(|w| title_words.contains(w))) || super::synonyms::title_matches(job_title, term)
 }
 
 /// Canonical employment type of a free-text value, if recognizable.
@@ -972,6 +1005,8 @@ pub fn build(profile: &SearchProfile, career_years: Option<f32>) -> (SearchPrefe
         max_age_days: profile.max_age_days,
         auto_analyze: profile.auto_analyze,
         updated_at: profile.updated_at,
+        scope: profile.discovery_scope.clone(),
+        scope_sources: Vec::new(),
     };
     let (min_years, max_years) = match profile.experience_mode.as_str() {
         "manual" => (profile.min_experience_years, profile.max_experience_years),
@@ -1033,6 +1068,8 @@ pub async fn start_run_with(
     };
     let (mut prefs, mut criteria) = build(&profile, career_years);
     adjust(&mut prefs, &mut criteria);
+    // The user's own source choices for this scope (India / Global).
+    prefs.scope_sources = super::scope::user_sources(pool, user_id, &prefs.scope).await?;
     let run_profile = RunProfile { id: profile.id, name: profile.name.clone(), criteria: json!(criteria) };
     let run_id = search::begin_run(pool, user_id, trigger, &prefs, Some(&run_profile))
         .await

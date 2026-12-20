@@ -25,6 +25,11 @@ All files referenced here are in [`deployment/oracle/`](../../deployment/oracle/
 Nothing in this repository has been deployed or executed. Every command
 below is for you to run.
 
+
+> **Small VM without AI?** For a ~2 GB VM with no Ollama or models, follow
+> this guide with the differences in [CLOUD_LIGHTWEIGHT](CLOUD_LIGHTWEIGHT.md)
+> (`DEPLOYMENT_PROFILE=cloud_lightweight`, `AI_EXECUTION_ENABLED=false`).
+
 ## 1. Prerequisites and defaults
 
 - **OS:** Ubuntu 22.04 or 24.04 (this was already the assumption in the

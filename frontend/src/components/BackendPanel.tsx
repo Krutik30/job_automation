@@ -58,7 +58,7 @@ export default function BackendPanel() {
       <h3>Environment</h3>
       <dl className="info-list">
         <div><dt>Backend</dt><dd><strong>{ACTIVE_BACKEND.name}</strong> <span className="muted small">{ACTIVE_BACKEND.url || 'same origin'}</span></dd></div>
-        <div><dt>Deployment</dt><dd>{info ? `${info.deployment} · v${info.version}` : infoError || 'Loading…'}</dd></div>
+        <div><dt>Deployment</dt><dd>{info ? `${info.deployment} · ${info.deployment_profile?.label ?? 'no profile'} · v${info.version}` : infoError || 'Loading…'}</dd></div>
         <div>
           <dt>Database</dt>
           <dd>
@@ -70,7 +70,9 @@ export default function BackendPanel() {
         <div>
           <dt>AI</dt>
           <dd>
-            {info
+            {info?.ai_execution_enabled === false
+              ? 'Disabled on this server (AI_EXECUTION_ENABLED=false): rules-only results'
+              : info
               ? info.ai_execution === 'direct'
                 ? `Direct Ollama on this backend${info.ollama_model ? ` (${info.ollama_model})` : ' — not configured'}`
                 : `${POLICY_LABEL[info.ai_policy] ?? info.ai_policy} · ${workersOnline.length ? workersOnline.map((w) => `${w.id} (${w.kind === 'cloud' ? 'cloud' : 'local'})`).join(', ') : 'no worker online — AI work waits'}`

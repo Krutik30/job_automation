@@ -19,6 +19,22 @@ async fn main() -> anyhow::Result<()> {
 
     let config = AppConfig::from_env()?;
 
+    // Deployment profile (docs/deployment/CLOUD_LIGHTWEIGHT.md): reported,
+    // never enforced beyond its defaults.
+    let profile = job_search_os_backend::config::deployment::view();
+    tracing::info!(
+        profile = profile.id.unwrap_or("unset"),
+        ai_execution_enabled = profile.ai_execution_enabled,
+        database_max_connections = profile.database_max_connections,
+        discovery_max_concurrent_sources = profile.discovery_max_concurrent_sources,
+        "Deployment profile"
+    );
+    for warning in job_search_os_backend::config::deployment::warnings(&|k| {
+        std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    }) {
+        tracing::warn!("{warning}");
+    }
+
     let database_url = std::env::var("DATABASE_URL")
         .context("DATABASE_URL is missing from environment configuration")?;
 
@@ -70,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
     } else {
         tracing::info!("Another instance is the leader: background work stays there");
     }
-    if job_search_os_backend::ai::workers_mode() {
+    if job_search_os_backend::ai::workers_mode() && profile.ai_execution_enabled {
         let env_workers = job_search_os_backend::ai::worker_creds().len() as i64;
         let provisioned = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM ai_workers WHERE secret_hash IS NOT NULL")
             .fetch_one(&db)
@@ -85,6 +101,9 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("No user accounts yet: open the app and complete setup with SETUP_TOKEN (existing data is assigned to that administrator)");
     }
     match job_search_os_backend::jobs::ollama::config() {
+        _ if !profile.ai_execution_enabled => {
+            tracing::info!("AI_EXECUTION_ENABLED=false: no Ollama, worker or online AI calls; rules-only analysis")
+        }
         Some(cfg) => tracing::info!(
             model = %cfg.model,
             base_url = %cfg.base_url,
@@ -98,6 +117,9 @@ async fn main() -> anyhow::Result<()> {
 
     // Analysis watchdog: runs queued/recovered analyses and fails stuck ones.
     job_search_os_backend::jobs::worker::spawn_watchdog(db.clone());
+
+    // Vector indexing (idle unless EMBEDDING_EXECUTION enables it).
+    job_search_os_backend::vectors::spawn_indexer(db.clone());
 
     // Scheduled search profiles (only while this process runs).
     job_search_os_backend::jobs::profiles::spawn_scheduler(db.clone());

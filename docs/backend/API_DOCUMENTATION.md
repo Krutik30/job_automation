@@ -65,8 +65,10 @@ A temporary password (`must_change_password`) limits a session to `/auth/*` and 
 | Method | Path | Response |
 |---|---|---|
 | GET | `/health` | `200 {"status":"healthy","application":"<APP_NAME>","version":"0.1.0"}` |
-| GET | `/ready` | `200 {"status":"ready","database":"connected"}`; `503` if `SELECT 1` fails |
-| GET | `/ai/status` | `OllamaStatus`: `provider`, `configured`, `base_url`, `model`, `reachable`, `version`, `model_available`, `available_models[]`, `timeout_seconds`, `num_ctx`, `num_predict`, `error` |
+| GET | `/ready` | `200 {"status":"ready","database":"connected","ai_execution":"direct\|workers","ai_execution_enabled":bool,"ai_available":bool,"workers_online":n,"leader":bool}`; `503` if `SELECT 1` fails. Never depends on AI. |
+| GET | `/system` | signed in — deployment, database (label, name, id, location, latest migration), AI mode/policy/availability, workers, `ai_execution_enabled`, `online_ai_enabled`, `deployment_profile {id, label, summary}` |
+| GET | `/system/diagnostics` | **admin** — resolved profile; `database` (connected, round_trip_ms, pool_open, pool_idle, size_bytes, latest_migration); `ai` (switch and source, mode, online providers ready, available_now, workers_online, tasks_pending); `scheduler` (discovery times, leader, last cycle, searches running, analyses waiting); `storage` (backend, writable); `memory` (Linux `/proc` only). Live values are `{value, source:"measured"}`; unavailable = `null`. No connection strings, hosts, keys or user data. 401 anonymous, 403 non-admin. |
+| GET | `/ai/status` | `OllamaStatus`: `provider`, `configured`, `base_url`, `model`, `reachable`, `version`, `model_available`, `available_models[]`, `timeout_seconds`, `num_ctx`, `num_predict`, `error`. With `AI_EXECUTION_ENABLED=false` it returns at once (`reachable:false`, `error` = the AI-disabled message) without contacting Ollama. |
 
 ## 3. Profile (`api/profile.rs`)
 
@@ -228,8 +230,8 @@ blocked, conflict → 409; Ollama failure → 502; DB → 500.
 |---|---|---|---|
 | POST | `/resume/jd-analysis` | `{job_id}` | `{job_id, analysis: JdProfile, warnings[]}`; nothing stored; rules fallback with warning if Ollama fails |
 | GET | `/resume/versions` | query `job_id?` | `VersionSummary[]` (≤200, newest first, includes `coverage_score`) |
-| POST | `/resume/versions` | `{job_id}` | `202 ResumeVersion` (`status: "generating"`); poll `GET /resume/versions/{id}`. 400 description < 50 chars or empty profile; 409 generation already running for the job |
-| GET | `/resume/versions/{id}` | — | `ResumeVersion` + `profile_changed`, `approval_blockers` |
+| POST | `/resume/versions` | `{job_id}` | `202 ResumeVersion` (`status: "generating"`); poll `GET /resume/versions/{id}`. 400 description < 50 chars or empty profile; 409 generation already running for the job. Composes from the job's saved career selection (created with the recommendations when missing); the version fails with a message when the selection includes no employment and no project |
+| GET | `/resume/versions/{id}` | — | `ResumeVersion` + `profile_changed`, `approval_blockers`; since Phase 2 also `selection_id`, `selection_revision`, `blueprint_id`, `selection` (immutable snapshot), `selection_changed`, `readiness` |
 | PUT | `/resume/versions/{id}` | `{content: ResumeContent}` | Save edits (drafts only → else 409). Limits: ≤600 chars per statement, ≤30 bullets per entry, ≤12 summary sentences. Changed statements are re-validated. |
 | POST | `/resume/versions/{id}/regenerate` | `{section, record_id?}` — section ∈ `headline, summary, skills, experience, projects, education, certifications` | `ResumeVersion`; 502 if AI needed and unavailable |
 | POST | `/resume/versions/{id}/claims/{claim_id}/confirm` | empty or `{note?}` (≤2000) | Confirms a statement; stores a `career_evidence` note |
@@ -245,6 +247,57 @@ blocked, conflict → 409; Ollama failure → 502; DB → 500.
 | POST | `/resume/imports/{id}/apply` | `{keys[], edits?: {key: {field: value}}, replace?: key[], confirm_replace?: bool, reject?: key[]}` | One transaction, import row locked. Approved proposals are inserted; duplicates are skipped unless in `replace` **and** `confirm_replace` (400 otherwise); personal details fill empty fields only unless replaced. Edits are validated per field. Each write is traced in `resume_import_records`. → `{inserted: [{kind,label,id,action}], skipped[], import}` |
 
 Version `status`: `generating → draft → approved → superseded`, or `failed`.
+
+## 8a. Career Library (`api/library.rs`)
+
+All routes are scoped to the signed-in user; another user's ids answer 404.
+`asset_type` ∈ `experience|project|skill|education|certification|contribution|evidence` (`track` for tags).
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | `/library` | — | `{assets, contributions, tracks, tags, tag_links, track_items, evidence_links, variants, suggested_tracks, tag_categories}` |
+| POST | `/library/contributions` | `{experience_id | project_id, kind?, text}` | `201 Contribution`; 409 for the same text under the same record |
+| PUT / DELETE | `/library/contributions/{id}` | `{kind?, text?, display_order?, archived?}` | Edits the user's fact; approved variants return to draft when the text changes |
+| POST | `/library/tracks` · PUT/DELETE `/library/tracks/{id}` | `{name, description?, is_default?, archived?}` | One default per user; 409 for a duplicate name; delete removes memberships only |
+| PUT / DELETE | `/library/tracks/{id}/items/{asset_type}/{asset_id}` | `{relevance?: primary|secondary}` (JSON body required for PUT) | 204 |
+| POST | `/library/tags` · PUT/DELETE `/library/tags/{id}` | `{category, name}` | POST returns the existing tag for a duplicate (case-insensitive) |
+| PUT / DELETE | `/library/tags/{id}/links/{asset_type}/{asset_id}` | — | 204 |
+| PUT / DELETE | `/library/evidence/{id}/links/{asset_type}/{asset_id}` | — | 204 |
+| POST | `/library/contributions/{id}/variants` | `{angle, text, track_id?, approve?}` | User wording; `approve` refused (400) when it adds numbers |
+| POST | `/library/contributions/{id}/variants/draft` | `{angle, track_id?}` | AI draft via the gateway (purpose `resume`); always `draft`; 400 if AI not configured, 502 on AI failure |
+| PUT / DELETE | `/library/variants/{id}` | `{angle?, text?, track_id?}` | Any edit returns it to draft |
+| POST | `/library/variants/{id}/approve` · `/reject` | — | Approve re-runs the checks |
+
+Change to existing career routes: `PUT /experiences|projects|skills|education|certifications|evidence/{id}`
+now update only the fields present in the body.
+
+Phase 2 changes: `PUT /library/contributions/{id}` returns 409 when a new text
+or a restore (`archived: false`) would duplicate an active contribution of the
+same record. Rewording a line in `PUT /experiences/{id}` (`achievements`)
+keeps the same contribution (same id, tags, tracks, evidence, variants; its
+approved variants return to draft).
+
+## 8b. Resume Blueprints and job-specific selections (`api/composition.rs`)
+
+Scoped to the signed-in user; another user's ids answer 404. Errors: 400
+invalid input, 404 not found, 409 conflict (duplicate name, stale revision),
+502 AI failure.
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET | `/blueprints` | — | `Blueprint[]` (≤200, with `items`) |
+| POST | `/blueprints` | `{name, description?, track_id?, section_order?, max_experiences?, max_bullets_per_experience?, max_projects?, max_skills?, target_pages?, preferred_angle?, use_approved_variants?, ai_tailoring?, is_default?, archived?, items?: [{asset_type, asset_id, preference: prefer|exclude}]}` | `201 Blueprint`; omitted settings take defaults; 409 duplicate name (case-insensitive); 404 for a track/asset/tag that is not the caller's |
+| GET · PUT · DELETE | `/blueprints/{id}` | PUT: same body as POST (replaces settings and preferences) | `Blueprint` / 204. Deleting keeps job selections and versions (their `blueprint_id` becomes null) |
+| POST | `/blueprints/{id}/duplicate` | — | `201 Blueprint` named "… (copy)" |
+| GET | `/jobs/{id}/selection` | — | `SelectionView`; 404 until analysed |
+| POST | `/jobs/{id}/selection/analyze` | empty or `{blueprint_id?: uuid|null, track_id?: uuid|null, settings?, reanalyze_jd?, reset_choices?}` (absent = keep, `null` = none) | `SelectionView`. Runs the JD analysis only the first time or with `reanalyze_jd` (AI via the gateway, purpose `resume`; rules fallback with a warning). Keeps items the user changed unless `reset_choices`. 409 when the selection was saved while the analysis ran |
+| PUT | `/jobs/{id}/selection` | `{revision, settings?, items: [{asset_type, asset_id, included, position, variant_id?, options?: {include_description}}]}` | `SelectionView`; 409 when `revision` is stale; 400 when `variant_id` is not an approved variant of that contribution, or when including a skill marked learning/interested; assets that were not candidates may be added (ownership checked) |
+| POST | `/jobs/{id}/selection/restore` | — | `SelectionView` with the recommendations (user choices dropped) |
+
+`SelectionView`: `{id, job_id, job_title, job_company, blueprint_id, blueprint_name, track_id, revision, settings, jd_analysis, requirements[], items[], summary, job_fit, blueprint_hint, profile_changed, analyzed_at, updated_at, warnings[]}`.
+`requirements[]`: `{key, kind, importance, text, support: strong|partial|missing, learning, supported_by[], explanation}`.
+`items[]`: `{asset_type, asset_id, parent_type, parent_id, label, detail, text, included, recommended, origin, user_override, variant_id, wording, variants[], position, score, reasons[], requirement_keys[], options, evidence[], tags[], available, learning}`.
+Design: [CAREER_INTELLIGENCE.md](../architecture/CAREER_INTELLIGENCE.md).
 
 ## 9. Outbound HTTP calls made by the backend
 
@@ -267,3 +320,47 @@ Version `status`: `generating → draft → approved → superseded`, or `failed
 `GET /jobs/{id}/events`, `GET /jobs/{id}/workspace`,
 `PUT /jobs/{id}/lifecycle` (the last five have client wrappers in
 `frontend/src/api/jobs.ts` that no component calls).
+
+## 8c. Resume Store, India / Global discovery and Discovery Intelligence (Dec 2026)
+
+Resume Store ([RESUME_STORE](../architecture/RESUME_STORE.md)):
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/resume/library` | `q`, `company`, `title`, `from`, `to` (dates), `application_status` (status or `none`), `format`, `submitted`, `limit`, `offset` |
+| GET | `/resume/library/{id}` | `{entry, artifacts[], history[]}` |
+| PUT | `/resume/library/{id}/label` | `{label}` → 204 |
+| GET | `/resume/versions/{id}/export?format=pdf\|docx\|html\|txt` | **changed:** returns the saved artifact for the current content (saved on first use); headers `X-Resume-Artifact-Id`, `X-Content-SHA256` |
+| POST | `/resume/versions/{id}/artifacts` | `{format, rerender?}` → 201 new / 200 existing |
+| GET | `/resume/artifacts/{id}` | exact saved bytes; 409 when missing or checksum mismatch (never re-rendered) |
+| GET | `/admin/resume-artifacts/integrity` | admin; `{checked, ok, missing[], checksum_mismatch[], unreadable[], orphan_files[]}` |
+
+Applications gain `submitted_resume_version_id`.
+
+Discovery ([INDIA_AND_GLOBAL](../discovery/INDIA_AND_GLOBAL.md), [DEDUPLICATION](../discovery/DEDUPLICATION.md), [DISCOVERY_INTELLIGENCE](../discovery/DISCOVERY_INTELLIGENCE.md)):
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/jobs` | new params `scope` (india · global · all), `region`, `include_duplicates`; rows gain `region`, `country_code`, `eligibility`, `duplicate_of`, `possible_duplicates` |
+| — | `/jobs/search/profiles` | profiles gain `discovery_scope` (default `india`; omitted on update = unchanged) |
+| GET | `/discovery/scopes` | sources per scope and your choices |
+| PUT | `/discovery/scopes/{india\|global}` | `{enabled_sources: [...] \| null}` |
+| GET | `/jobs/duplicates?status=pending\|confirmed\|dismissed\|all` | possible duplicates |
+| POST | `/jobs/duplicates/{id}` | `{decision: "confirm", keep}` \| `{decision: "dismiss"}` \| `{decision: "reopen"}` → 204 |
+| GET | `/discovery/intelligence` | `from`, `to`, `scope` (any · india · global · all), `source`; your runs only |
+| GET | `/discovery/intelligence/admin` | admin: provider usage and caps, registry |
+| POST | `/discovery/providers/searxng/health` | admin; one test query |
+
+## 8d. Intelligence, vectors and integrity (Dec 2026)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/system` | adds `intelligence_mode` (effective) and `configured_intelligence_mode` |
+| GET | `/system/vectors` | embedding / vector availability and your own indexing counts (no endpoints or credentials) |
+| GET | `/system/diagnostics` | adds `vectors` (all users, counts only) |
+| GET | `/search/semantic?q=&types=job,contribution,project&scope=&limit=` | your own records; `{mode: semantic\|deterministic, reason, items[]}` |
+| GET | `/resume/artifacts/{id}/manifest` | generation manifest derived from immutable rows |
+| POST | `/admin/resume-artifacts/migrate?batch=` | admin; verified, resumable move into the configured storage backend |
+| — | `/jobs/{id}/analysis` | fit gains `evidence_coverage`, `uncertainty`; skills gain `evidence_class` |
+| — | `/jobs/{id}/selection` | gains `semantic_evidence[]` (hints, never proof) |
+

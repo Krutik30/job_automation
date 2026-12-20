@@ -1,0 +1,40 @@
+.career-library { display: flex; flex-direction: column; gap: 12px; margin-top: 24px; }
+.career-library h2 { margin: 0 0 4px; }
+.lib-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.lib-tracks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.lib-track, .lib-chip { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.lib-track.active { background: var(--brand-2); color: var(--brand); border-color: var(--brand); font-weight: 650; }
+.lib-chip { padding: 2px 9px; font-size: 12px; }
+.lib-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.lib-manage { flex-basis: 100%; font-size: 14px; }
+.lib-manage summary { cursor: pointer; color: var(--brand); font-weight: 600; padding: 4px 0; }
+.lib-track-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.lib-track-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.lib-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lib-filters input[type='search'], .lib-row input:not([type='checkbox']), .lib-row textarea, .lib-row select, .lib-filters select {
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 9px; font: inherit; font-size: 14px; min-height: 34px; box-sizing: border-box;
+}
+.lib-filters input[type='search'] { flex: 1; min-width: 200px; }
+.lib-row textarea, .lib-row input:not([type='checkbox']) { flex: 1; min-width: 200px; }
+.lib-section h3 { font-size: 16px; margin: 10px 0 6px; }
+.lib-asset { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 8px; background: var(--surface); }
+.lib-expand { border: 0; background: var(--surface-2); border-radius: 6px; width: 28px; height: 28px; cursor: pointer; }
+.lib-contributions { margin: 8px 0 0 14px; padding-left: 12px; border-left: 2px solid var(--brand-2); display: flex; flex-direction: column; gap: 8px; }
+.lib-contribution { padding: 6px 0; border-bottom: 1px dashed var(--border); }
+.lib-contribution.is-archived { opacity: .6; }
+.lib-text { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+.lib-tools, .lib-variants { background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px 12px; margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.lib-tools-title { margin: 0 0 4px; font-weight: 650; font-size: 13px; }
+.lib-track-toggle { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; }
+.lib-evidence { margin: 0 0 4px; padding-left: 18px; font-size: 13px; }
+.lib-original { margin: 0; font-size: 14px; }
+.lib-variant { border-left: 3px solid var(--border); padding: 4px 0 4px 10px; }
+.lib-variant-approved { border-left-color: var(--ok); }
+.lib-variant-draft { border-left-color: var(--warn); }
+.lib-variant p { margin: 4px 0; }
+.lib-notes { margin: 2px 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
+@media (max-width: 640px) {
+  .lib-contributions { margin-left: 4px; padding-left: 8px; }
+  .lib-row textarea, .lib-row input:not([type='checkbox']) { min-width: 0; width: 100%; }
+}
+.lib-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }

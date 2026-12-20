@@ -367,33 +367,49 @@ pub fn approval_blockers(content: &ResumeContent) -> Vec<String> {
 }
 
 /// Plain text of everything that would be exported (final claims only).
+/// Exportable text of the resume: only sections that are rendered (in
+/// `content.section_order`), so coverage and readiness match the export.
 pub fn resume_text(content: &ResumeContent) -> String {
+    let sections = content.sections();
+    let on = |s: &str| sections.contains(&s);
     let mut parts: Vec<String> = Vec::new();
     if content.headline.is_exportable() {
         parts.push(content.headline.text.clone());
     }
-    parts.extend(content.summary.iter().filter(|c| c.is_exportable()).map(|c| c.text.clone()));
-    for g in &content.skills {
-        parts.extend(g.skills.iter().filter(|s| s.included).map(|s| s.name.clone()));
+    if on("summary") {
+        parts.extend(content.summary.iter().filter(|c| c.is_exportable()).map(|c| c.text.clone()));
     }
-    for e in content.experience.iter().filter(|e| e.included) {
-        parts.push(format!("{} {}", e.title, e.company));
-        parts.extend(e.bullets.iter().filter(|c| c.is_exportable()).map(|c| c.text.clone()));
+    if on("skills") {
+        for g in &content.skills {
+            parts.extend(g.skills.iter().filter(|s| s.included).map(|s| s.name.clone()));
+        }
     }
-    for p in content.projects.iter().filter(|p| p.included) {
-        parts.push(format!("{} {}", p.name, p.technologies.join(" ")));
-        parts.extend(p.bullets.iter().filter(|c| c.is_exportable()).map(|c| c.text.clone()));
+    if on("experience") {
+        for e in content.experience.iter().filter(|e| e.included) {
+            parts.push(format!("{} {}", e.title, e.company));
+            parts.extend(e.bullets.iter().filter(|c| c.is_exportable()).map(|c| c.text.clone()));
+        }
     }
-    for ed in content.education.iter().filter(|e| e.included) {
-        parts.push(format!(
-            "{} {} {}",
-            ed.degree.clone().unwrap_or_default(),
-            ed.field_of_study.clone().unwrap_or_default(),
-            ed.institution
-        ));
+    if on("projects") {
+        for p in content.projects.iter().filter(|p| p.included) {
+            parts.push(format!("{} {}", p.name, p.technologies.join(" ")));
+            parts.extend(p.bullets.iter().filter(|c| c.is_exportable()).map(|c| c.text.clone()));
+        }
     }
-    for c in content.certifications.iter().filter(|c| c.included) {
-        parts.push(c.name.clone());
+    if on("education") {
+        for ed in content.education.iter().filter(|e| e.included) {
+            parts.push(format!(
+                "{} {} {}",
+                ed.degree.clone().unwrap_or_default(),
+                ed.field_of_study.clone().unwrap_or_default(),
+                ed.institution
+            ));
+        }
+    }
+    if on("certifications") {
+        for c in content.certifications.iter().filter(|c| c.included) {
+            parts.push(c.name.clone());
+        }
     }
     parts.join("\n")
 }

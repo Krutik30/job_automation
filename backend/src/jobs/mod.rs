@@ -7,6 +7,8 @@ pub mod analysis;
 pub mod catalog;
 pub mod dedup;
 pub mod discovery;
+pub mod discovery_metrics;
+pub mod duplicates;
 pub mod extract;
 pub mod fit;
 pub mod freshness;
@@ -17,9 +19,12 @@ pub mod matching;
 pub mod netguard;
 pub mod ollama;
 pub mod profiles;
+pub mod region;
+pub mod scope;
 pub mod search;
 pub mod skills;
 pub mod sources;
+pub mod synonyms;
 pub mod text;
 pub mod web;
 pub mod worker;
@@ -133,6 +138,17 @@ pub struct JobListItem {
     pub profile_names: Option<Vec<String>>,
     /// 1 strong · 2 good · 3 partial (stretch) · 4 low · 5 not scored.
     pub match_tier: i32,
+    // --- India / Global and duplicates -----------------------------------
+    /// india | remote_india | hybrid_india | global_remote | country |
+    /// unknown; `null` = not classified yet.
+    pub region: Option<String>,
+    pub country_code: Option<String>,
+    /// Geographic eligibility as stated or inferred ("Remote — US only").
+    pub eligibility: Option<String>,
+    /// Set when you confirmed this job duplicates another one.
+    pub duplicate_of: Option<Uuid>,
+    /// Pending "possible duplicate" suggestions involving this job.
+    pub possible_duplicates: i64,
 }
 
 /// Input for creating/updating a job. Also used as the "draft" returned by

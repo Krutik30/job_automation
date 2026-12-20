@@ -139,7 +139,34 @@ pub async fn analyze_and_store(
     let mut warnings: Vec<String> = Vec::new();
     let too_short = job.description.trim().chars().count() < MIN_AI_DESCRIPTION_CHARS;
 
+    // Hybrid orchestration: ask the model only about what the rules could
+    // not resolve (or when the user explicitly clicked Analyze). Never
+    // because the job scores low for the user.
+    let decision = crate::ai::policy::decide(
+        crate::ai::policy::mode(),
+        trigger == "manual",
+        crate::ai::policy::jd_uncertainty(&crate::ai::policy::JdFacts {
+            description: &job.description,
+            required: rules.required_skills.len(),
+            preferred: rules.preferred_skills.len(),
+            responsibilities: rules.responsibilities.len(),
+            seniority_known: rules.seniority != "not_specified",
+            min_years: rules.experience.min_years,
+            ambiguities: rules.ambiguities.len(),
+        }),
+    );
+    let ai_skipped = matches!(ai, AiMode::Ready(_)) && !decision.calls();
+    if let (AiMode::Ready(_), crate::ai::policy::Decision::Call(dims)) = (ai, &decision) {
+        if !dims.is_empty() {
+            warnings.push(format!("AI was used to resolve: {}.", crate::ai::policy::describe(dims)));
+        }
+    }
+    if let (true, crate::ai::policy::Decision::Skip(reason)) = (ai_skipped, &decision) {
+        warnings.push((*reason).to_string());
+    }
+
     let (jd, model, ai_error, input_hash) = match ai {
+        _ if ai_skipped => (rules, None, None, None),
         AiMode::NotConfigured => (rules, None, None, None),
         _ if too_short => {
             warnings.push("The saved description is too short for AI extraction; rules-based analysis only. Paste the full description and analyze again.".into());
@@ -461,6 +488,22 @@ fn view_from(row: StatusRow, now: DateTime<Utc>) -> AnalysisStatusView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_postings_reuse_the_stored_ai_result() {
+        let mut job = Job {
+            id: Uuid::nil(), company: "Acme".into(), title: "Backend Engineer".into(), location: None,
+            work_arrangement: "unknown".into(), employment_type: None, salary_text: None, salary_min: None,
+            salary_max: None, salary_currency: None, source: "manual".into(), source_job_id: None, job_url: None,
+            description: "Rust services".into(), status: "new".into(), decision_notes: None, notes: None,
+            posted_at: None, reviewed_at: None, created_at: Utc::now(), updated_at: Utc::now(),
+        };
+        let h1 = ai_input_hash("m1", &job);
+        assert_eq!(h1, ai_input_hash("m1", &job), "same input → reused");
+        assert_ne!(h1, ai_input_hash("m2", &job), "model change → new analysis");
+        job.description.push_str(" and Kafka");
+        assert_ne!(h1, ai_input_hash("m1", &job), "content change → new analysis");
+    }
     use chrono::Duration;
 
     fn row(status: &str) -> StatusRow {

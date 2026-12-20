@@ -175,6 +175,13 @@ pub struct FitAnalysis {
     /// high | medium | low, from `assessed_weight`.
     pub confidence: String,
     pub disclaimer: String,
+    // --- matching v3: kept separate from the score (absent in older rows) ---
+    /// Share of *required* skills with strong evidence (0-1); `None` when
+    /// the posting lists no required skills. Not a hiring probability.
+    pub evidence_coverage: Option<f32>,
+    /// Dimensions of the posting the rules could not resolve
+    /// ("experience: …"). Explains uncertainty; never lowers the score.
+    pub uncertainty: Vec<String>,
 }
 
 /// One weighted part of the Job Fit Score.
@@ -224,6 +231,22 @@ pub struct SkillAssessment {
     pub evidence: Vec<EvidenceRef>,
     /// Related skills you have (transferable; never counted as a match).
     pub related: Vec<String>,
+    /// Evidence class (matching v3): strong | partial | transferable |
+    /// learning | missing | unverified. Explains `status`; never changes the
+    /// credit. Absent in older stored analyses.
+    pub evidence_class: String,
+}
+
+/// Evidence class of one assessment (deterministic).
+pub fn evidence_class(status: &str, related: &[String]) -> &'static str {
+    match status {
+        "demonstrated" => "strong",
+        "partial" => "partial",
+        "learning" => "learning",
+        "not_evidenced" if !related.is_empty() => "transferable",
+        "not_evidenced" => "missing",
+        _ => "unverified",
+    }
 }
 
 pub fn label_for_score(score: u8) -> &'static str {
@@ -506,6 +529,23 @@ pub fn detect_seniority(title: &str, min_years: Option<f32>) -> String {
     level.to_string()
 }
 
+/// Seniority stated in the posting text when the title and years say
+/// nothing ("entry-level", "freshers welcome", "senior-level role").
+/// `lower` must be lowercase.
+pub fn seniority_from_text(lower: &str) -> Option<String> {
+    const PHRASES: &[(&str, &[&str])] = &[
+        ("intern", &["internship", "intern position"]),
+        ("junior", &["entry-level", "entry level", "freshers", "fresher", "new grad", "graduate program", "early career", "early-career", "sde-1", "sde 1", "sde i "]),
+        ("mid", &["mid-level", "mid level", "sde-2", "sde 2", "sde ii "]),
+        ("senior", &["senior-level", "senior level", "sde-3", "sde 3", "sde iii "]),
+        ("lead", &["tech lead", "technical lead", "team lead"]),
+    ];
+    PHRASES
+        .iter()
+        .find(|(_, keys)| keys.iter().any(|k| lower.contains(k)))
+        .map(|(level, _)| level.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Keywords
 // ---------------------------------------------------------------------------
@@ -769,6 +809,8 @@ fn detect_experience(lines: &[Line]) -> ExperienceRequirement {
         let lower = &line.lower;
         let context = lower.contains("experience")
             || lower.contains("exp ")
+            || lower.contains("exp:")
+            || lower.contains("exp.")
             || lower.contains("background")
             || lower.contains("working")
             || lower.contains("professional")
@@ -781,7 +823,9 @@ fn detect_experience(lines: &[Line]) -> ExperienceRequirement {
         for cap in YEARS_RE.captures_iter(&line.text) {
             let min = cap.get(1).and_then(|m| m.as_str().parse::<f32>().ok());
             let max = cap.get(2).and_then(|m| m.as_str().parse::<f32>().ok());
-            if let Some(min) = min.filter(|v| *v > 0.0 && *v <= 25.0) {
+            // "0-2 years" (fresher roles) is a real requirement: accept 0
+            // when an upper bound is given.
+            if let Some(min) = min.filter(|v| (*v > 0.0 || max.is_some_and(|m| m > 0.0)) && *v <= 25.0) {
                 matched = true;
                 if best_min.is_none_or(|b| min > b) {
                     best_min = Some(min);
@@ -989,7 +1033,10 @@ pub fn analyze_jd(job: &Job, extra_skills: &[String]) -> JdAnalysis {
 
     // --- Other attributes -------------------------------------------------
     let experience = detect_experience(&lines);
-    let seniority = detect_seniority(&job.title, experience.min_years);
+    let mut seniority = detect_seniority(&job.title, experience.min_years);
+    if seniority == "not_specified" {
+        seniority = seniority_from_text(&lower).unwrap_or(seniority);
+    }
     let work_arrangement = detect_arrangement(job, &lower);
     let employment_type = detect_employment_type(job, &lower);
     let location = detect_location(job, &lines);
@@ -1030,7 +1077,10 @@ pub fn analyze_jd(job: &Job, extra_skills: &[String]) -> JdAnalysis {
                 .to_string(),
         );
     }
-    if seniority != "not_specified" && detect_seniority(&job.title, None) == "not_specified" {
+    if seniority != "not_specified"
+        && detect_seniority(&job.title, None) == "not_specified"
+        && seniority_from_text(&lower).is_none()
+    {
         ambiguities.push(format!(
             "Seniority is not in the title; \"{seniority}\" is inferred from the years of experience requested."
         ));

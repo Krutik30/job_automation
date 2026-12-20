@@ -3,6 +3,7 @@ import { APPLICATION_STATUS_LABEL, listApplications, type Application, type Appl
 import ApplicationReview from '../components/ApplicationReview'
 import { relative } from '../lib/format'
 import { href } from '../lib/router'
+import HelpLink from '../help/HelpLink'
 
 const COLUMNS: Array<{ title: string; statuses: ApplicationStatus[]; hint: string }> = [
   { title: 'Preparing', statuses: ['preparing'], hint: 'Analysis and tailored resume in progress' },
@@ -54,7 +55,7 @@ export default function Applications({ onOpenResumeStudio }: { onOpenResumeStudi
       <header className="page-head">
         <div>
           <h1>Applications</h1>
-          <p className="muted">Mark a job Interested (☆) or click “Prepare application” — the analysis, tailored resume and cover letter are prepared for your review. Nothing is ever submitted for you.</p>
+          <p className="muted">Mark a job Interested (☆) or click “Prepare application” — the analysis, tailored resume and cover letter are prepared for your review. Nothing is ever submitted for you. <HelpLink article="application-approval">How applications work</HelpLink></p>
         </div>
       </header>
       {error && <div className="alert alert-error" role="alert"><p>{error}</p><button className="btn btn-ghost" onClick={() => void load()}>Try again</button></div>}

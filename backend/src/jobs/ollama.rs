@@ -58,6 +58,15 @@ fn env_trimmed(key: &str) -> Option<String> {
 /// `None` when `OLLAMA_MODEL` is not set: AI analysis is then disabled and
 /// jobs stay `pending`.
 pub fn config() -> Option<OllamaConfig> {
+    // Hard switch (environment / deployment profile): no AI on this server.
+    if !crate::config::deployment::ai_execution_enabled() {
+        return None;
+    }
+    // INTELLIGENCE_MODE=rules_only: no model use at all (embeddings are
+    // governed separately).
+    if crate::ai::policy::mode() == crate::ai::policy::Mode::RulesOnly {
+        return None;
+    }
     if !crate::config::settings::get_bool("AI_ENABLED", true) {
         return None;
     }
@@ -301,6 +310,15 @@ pub async fn status(cfg: Option<&OllamaConfig>) -> OllamaStatus {
         num_predict: cfg.map(|c| c.num_predict),
         error: None,
     };
+    // No connection attempt at all when this server must not run AI.
+    if !crate::config::deployment::ai_execution_enabled() {
+        out.error = Some(crate::config::deployment::AI_DISABLED_MESSAGE.into());
+        return out;
+    }
+    if crate::ai::policy::mode() == crate::ai::policy::Mode::RulesOnly {
+        out.error = Some(crate::config::deployment::RULES_ONLY_MESSAGE.into());
+        return out;
+    }
 
     let tags = client()
         .get(format!("{base_url}/api/tags"))

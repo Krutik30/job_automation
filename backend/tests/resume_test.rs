@@ -114,6 +114,7 @@ fn profile() -> MasterProfile {
             credential_url: None,
         }],
         evidence: vec![],
+        total_years_override: None,
     }
 }
 

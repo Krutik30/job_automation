@@ -4,7 +4,8 @@ import { slugify } from './slug'
 /** Small, safe Markdown renderer for the in-app user guide: headings,
  *  paragraphs, lists (two levels), tables, code blocks, quotes, and inline
  *  `code`, **bold**, *emphasis* and [links](...). It builds React elements
- *  (no HTML injection). Guide links "NN-chapter.md#anchor" call `onGuideLink`;
+ *  (no HTML injection). Guide links "NN-chapter.md#anchor" and Help Centre
+ *  links "help:article-id" call `onGuideLink`;
  *  http(s) links open in a new tab; anything else renders as plain text. */
 
 type LinkHandler = (anchor: string) => void
@@ -23,7 +24,7 @@ function inline(text: string, onGuideLink: LinkHandler, key = 'i'): ReactNode[] 
     else if (m[3] !== undefined) out.push(<em key={k}>{inline(m[3], onGuideLink, k)}</em>)
     else {
       const [label, target] = [m[4], m[5]]
-      const guide = /^\d\d-[\w-]+\.md(?:#([\w-]+))?$/.exec(target)
+      const guide = /^\d\d-[\w-]+\.md(?:#([\w-]+))?$/.exec(target) ?? /^help:([\w-]+)$/.exec(target)
       if (guide) {
         const anchor = guide[1] ?? ''
         out.push(<a key={k} href={`#/help/${anchor}`} onClick={(e) => { e.preventDefault(); onGuideLink(anchor) }}>{inline(label, onGuideLink, k)}</a>)

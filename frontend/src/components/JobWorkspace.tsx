@@ -44,6 +44,10 @@ const STATUS_TEXT: Record<string, string> = {
   not_assessed: 'Not stated in the job or not enough data — excluded from the score',
   demonstrated: 'Used in a saved experience or project',
   learning: 'Learning / interested only — not counted as experience',
+  strong: 'Strong evidence: used in a saved experience or project',
+  transferable: 'Related experience may transfer — not counted as a match',
+  missing: 'Missing evidence — never claimed',
+  unverified: 'Not assessed',
 }
 const SOURCE_MATCH: Record<string, string> = {
   origin: 'Original posting',
@@ -161,7 +165,7 @@ export default function JobWorkspace(props: Props) {
           {tab === 'resume' && (
             <div className="ws-planned">
               <p>Tailor an evidence-backed resume for this job in Resume Studio.</p>
-              {props.onOpenResumeStudio && <button className="jobs-primary" onClick={props.onOpenResumeStudio}>Open in Resume Studio</button>}
+              {props.onOpenResumeStudio && <button className="jobs-primary" title="Select the career evidence for this job and compose a tailored resume" onClick={props.onOpenResumeStudio}>Open in Resume Studio</button>}
             </div>
           )}
           {(tab === 'application' || tab === 'interview') && (

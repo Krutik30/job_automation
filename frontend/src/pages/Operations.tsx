@@ -6,7 +6,10 @@ import BackendPanel from '../components/BackendPanel'
 import AiProvidersPanel from '../components/AiProvidersPanel'
 import AiUsagePanel from '../components/AiUsagePanel'
 import ConfigurationPanel from '../components/ConfigurationPanel'
+import DiscoveryIntelligence from '../components/DiscoveryIntelligence'
 import { readable, relative, when } from '../lib/format'
+import { href } from '../lib/router'
+import HelpLink from '../help/HelpLink'
 
 const POLICIES: Policy[] = ['any_available', 'local_only', 'cloud_only', 'local_preferred', 'cloud_preferred']
 
@@ -14,17 +17,19 @@ const POLICIES: Policy[] = ['any_available', 'local_only', 'cloud_only', 'local_
  *  AI this browser uses). Administrators also get the AI/worker overview and
  *  Configuration (Milestone 5.1). No credentials are ever shown. */
 export default function Operations({ user }: { user: User }) {
-  const [tab, setTab] = useState<'overview' | 'config' | 'usage'>('overview')
+  const [tab, setTab] = useState<'overview' | 'config' | 'usage' | 'discovery'>('overview')
   if (user.role !== 'admin') {
     return (
       <div className="page">
         <header className="page-head">
           <div>
             <h1>Operations</h1>
-            <p className="muted">The backend this browser uses. AI workers and configuration are managed by an administrator.</p>
+            <p className="muted">AI workers and configuration are managed by an administrator.</p>
           </div>
         </header>
-        <BackendPanel />
+        <p>The backend this browser uses, how AI runs on it and the deployment profile are under <a href={href('system')}>System configuration</a>.</p>
+        <h2>Discovery intelligence</h2>
+        <DiscoveryIntelligence isAdmin={false} />
       </div>
     )
   }
@@ -33,19 +38,21 @@ export default function Operations({ user }: { user: User }) {
       <header className="page-head">
         <div>
           <h1>Operations</h1>
-          <p className="muted">Environment, AI workers, the analysis queue and configuration for this backend.</p>
+          <p className="muted">Environment, AI workers, the analysis queue and configuration for this backend. <HelpLink article="ai-gateway">AI gateway</HelpLink></p>
         </div>
       </header>
       <div className="tabs" role="tablist" aria-label="Operations sections">
         <button role="tab" aria-selected={tab === 'overview'} className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>Overview</button>
         <button role="tab" aria-selected={tab === 'config'} className={`tab ${tab === 'config' ? 'active' : ''}`} onClick={() => setTab('config')}>Configuration</button>
         <button role="tab" aria-selected={tab === 'usage'} className={`tab ${tab === 'usage' ? 'active' : ''}`} onClick={() => setTab('usage')}>AI usage</button>
+        <button role="tab" aria-selected={tab === 'discovery'} className={`tab ${tab === 'discovery' ? 'active' : ''}`} onClick={() => setTab('discovery')}>Discovery intelligence</button>
       </div>
       {tab === 'overview' && <AiOverviewView />}
       {tab === 'usage' && <AiUsagePanel />}
+      {tab === 'discovery' && <DiscoveryIntelligence isAdmin />}
       {tab === 'config' && (
         <>
-          <BackendPanel />
+          <p className="muted small">Backend connection, deployment profile and live diagnostics: <a href={href('system')}>System configuration</a>.</p>
           <ConfigurationPanel />
           <AiProvidersPanel />
         </>

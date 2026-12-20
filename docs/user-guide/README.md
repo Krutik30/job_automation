@@ -1,7 +1,9 @@
 # Job Search OS — User Guide
 
 The end-user manual. The same chapters are shown inside the app under
-**Help** (searchable). Technical and deployment documentation lives in the
+**Help → Full user guide**, next to the Help Centre's task articles
+(`frontend/src/help`, see [HELP_CENTRE](../frontend/HELP_CENTRE.md)). Keep
+both in step when behaviour changes. Technical and deployment documentation lives in the
 other folders of `docs/` and is not part of this guide.
 
 | Chapter | Sections |

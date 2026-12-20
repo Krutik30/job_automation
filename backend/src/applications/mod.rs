@@ -45,10 +45,14 @@ pub struct Application {
     pub withdrawn_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The exact resume version this application was submitted with
+    /// (Resume Store); kept even if the application's resume changes.
+    pub submitted_resume_version_id: Option<Uuid>,
 }
 
 const COLUMNS: &str = "id, job_id, job_title, job_company, status, origin, resume_version_id, cover_letter,
-    prepare_error, notes, approved_at, opened_apply_at, submitted_at, withdrawn_at, created_at, updated_at";
+    prepare_error, notes, approved_at, opened_apply_at, submitted_at, withdrawn_at, created_at, updated_at,
+    submitted_resume_version_id";
 
 fn db(e: sqlx::Error) -> AppError {
     AppError::internal(e)
@@ -485,12 +489,32 @@ pub async fn mark_submitted(pool: &PgPool, user: Uuid, id: Uuid) -> Result<Appli
     if !matches!(app.status.as_str(), "approved" | "applying") {
         return Err(AppError::conflict("Approve the package and open the application page before marking it submitted"));
     }
+    // Resume Store: save the exact files of the resume this application is
+    // submitted with (PDF, DOCX, HTML) before recording the submission.
+    // A storage failure does not block recording what you did; the version
+    // itself is approved and read-only, so its files can be saved later.
+    let artifacts = match app.resume_version_id {
+        Some(version) => match crate::resume::library::snapshot(pool, user, version).await {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(?error, %version, "Could not save the submitted resume files");
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
     let mut tx = pool.begin().await.map_err(db)?;
-    sqlx::query("UPDATE applications SET status = 'submitted', submitted_at = NOW(), updated_at = NOW() WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+    sqlx::query(
+        "UPDATE applications SET status = 'submitted', submitted_at = NOW(), updated_at = NOW(),
+                submitted_resume_version_id = COALESCE(resume_version_id, submitted_resume_version_id),
+                submitted_artifact_ids = $2
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&artifacts)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     if let Some(job_id) = app.job_id {
         let previous = sqlx::query_scalar::<_, String>("SELECT status FROM jobs WHERE id = $1 AND user_id = $2 FOR UPDATE")
             .bind(job_id)

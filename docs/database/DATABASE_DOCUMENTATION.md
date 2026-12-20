@@ -37,6 +37,12 @@ complete as of migration `202612100001`.
 | 18 | `202612180001_internet_discovery.sql` | `discovery_targets`, `discovery_target_syncs`, `search_provider_usage` (+ seed) |
 | 19 | `202612190001_ai_gateway.sql` | `ai_providers` (encrypted keys), `ai_task_routes`, `ai_usage`; AI consent/limit columns on `user_settings` |
 | 20 | `202612200001_onboarding_storage_compute.sql` | `resume_imports` file metadata and storage location (`storage_backend`, `storage_key`, `file_size`, `file_sha256`, `extraction_method`, `file_deleted_at`; size/hash backfilled); `resume_import_records` (traceability); `ai_workers.task_types` and `capabilities`; pending-task purpose index |
+| 21 | `202612210001_career_library.sql` | `career_contributions` (backfilled from `achievements`), `career_tracks`, `career_track_items`, `career_tags`, `career_tag_links`, `career_evidence_links`, `contribution_variants`; link-cleanup and achievements⇄contributions triggers ([CAREER_LIBRARY.md](../architecture/CAREER_LIBRARY.md)) |
+| 22 | `202612220001_career_intelligence.sql` | Career Library integrity (ownership triggers via `career_asset_owner`, composite `(id, user_id)` keys NOT VALID, contribution integrity, in-place rewording and locking in the sync triggers, variant reset trigger, conditional unique active text); `resume_blueprints`, `resume_blueprint_items`, `job_resume_selections`, `job_resume_selection_items`; `resume_versions.selection_id/selection_revision/blueprint_id/selection_snapshot`; `uq_jobs_id_user` ([CAREER_INTELLIGENCE.md](../architecture/CAREER_INTELLIGENCE.md)) |
+| 23 | `202612230001_composition_review_fixes.sql` | Ownership triggers re-check only changed references (fixes deleting a contribution/employment used by a selection wording); `trg_resume_versions_selection` (immutable `selection_snapshot`, same-user selection and blueprint); `career_contributions.source_text` (first recorded text, backfilled with the sync trigger disabled) |
+| 24 | `202612240001_resume_store.sql` | `resume_artifacts` (saved files: format, content/bytes SHA-256, template/renderer versions, storage backend/key or BYTEA, provenance; immutable, owner-checked, RESTRICT to versions); `resume_versions.label`; approved-content trigger; `applications.submitted_resume_version_id` (RESTRICT) + `submitted_artifact_ids`, backfilled for submitted applications; `resume_imports` may use `object` storage |
+| 25 | `202612240002_discovery_scope_provenance.sql` | `job_search_profiles.discovery_scope` (india if all locations Indian, else all); `discovery_scope_settings`; `jobs.region/country_code/eligibility/region_rules_version/duplicate_of`; provenance on `job_source_links` (canonical URL, content hash, extraction method, parser version, last fetched, listing status); `job_duplicate_candidates` (pair-unique, owner trigger); run metrics on `job_search_runs` (`scope`, `metrics_version`, reasons, regions, candidates, expired, outside scope); view `search_provider_usage_monthly` |
+| 26 | `202612240003_intelligence_vectors_integrity.sql` | Artifact guard allows only verified location moves; `trg_application_submission_guard`; `jobs.india_eligible` (backfilled from region/eligibility); `job_search_runs.metrics` (v2); `job_duplicate_candidates.kind`; `same_requisition` link reason; `application_cover_letter_history` + trigger; `embedding_models`, `vector_entries` (REAL[], owner, dimension check) with source-deletion triggers. No extension required. |
 
 ## 2. Entity relationship diagram
 
@@ -307,6 +313,60 @@ Indexes: unique `(job_id, version_number) WHERE job_id IS NOT NULL`;
 **unique `(job_id) WHERE status='approved'` — at most one approved resume per
 job**; `(job_id, created_at DESC)`.
 
+### 3.5 Career Library
+
+See [CAREER_LIBRARY.md](../architecture/CAREER_LIBRARY.md). All tables carry
+`user_id` (FK `users` CASCADE). `career_contributions`: FK to exactly one of
+`work_experiences` / `projects` (CASCADE), `source_import_id` (SET NULL),
+`archived_at`. `career_tracks`: unique `(user_id, lower(name))`, one default
+per user. `career_tags`: unique `(user_id, category, lower(name))`.
+`career_track_items`, `career_tag_links`, `career_evidence_links`: composite
+primary keys on (target, asset_type, asset_id), index on
+`(user_id, asset_type, asset_id)`. `contribution_variants`: FK contribution
+CASCADE, track SET NULL, `approved_at` required when approved. Triggers:
+`career_asset_deleted` (removes links of deleted assets),
+`career_contributions_from_achievements` /
+`career_achievements_from_contributions` (two-way sync, guarded by
+`pg_trigger_depth()`).
+
+Since `202612220001`: ownership of every polymorphic reference is checked by
+triggers (`career_asset_owner(kind, id)`); composite foreign keys
+`(track_id, user_id)`, `(tag_id, user_id)`, `(contribution_id, user_id)`
+(NOT VALID: enforced for new rows); `career_contribution_integrity` (parent in
+the user's profile, never moved); the forward sync updates a reworded line's
+contribution in place; the reverse sync locks the employment row;
+`trg_contribution_text_changed` returns approved variants to draft;
+`uq_career_contributions_active_text` (one active copy of a text per record,
+created only when existing data allows).
+
+### 3.6 Resume Blueprints and job-specific selections
+
+See [CAREER_INTELLIGENCE.md](../architecture/CAREER_INTELLIGENCE.md).
+
+- `resume_blueprints`: `user_id` CASCADE; `name` unique per user
+  (case-insensitive); `track_id` SET NULL (owner-checked); `section_order`
+  TEXT[] (subset of the six sections); `max_experiences` 1–20,
+  `max_bullets_per_experience` 1–15, `max_projects` 0–10, `max_skills` 0–60,
+  `target_pages` 1–3; `preferred_angle`; `use_approved_variants`;
+  `ai_tailoring`; `is_default` (one per user, not when archived);
+  `archived_at`.
+- `resume_blueprint_items`: PK `(blueprint_id, asset_type, asset_id)`; FK
+  `(blueprint_id, user_id)` CASCADE; `preference` prefer | exclude; asset
+  types include `tag`.
+- `job_resume_selections`: unique `(user_id, job_id)`; FK `(job_id, user_id)
+  → jobs (id, user_id)` CASCADE; `blueprint_id`, `track_id` SET NULL
+  (owner-checked); `revision` ≥ 1; `settings`, `jd_analysis`,
+  `requirements` JSONB; `profile_hash`; `analyzed_at`.
+- `job_resume_selection_items`: PK `(selection_id, asset_type, asset_id)`; FK
+  `(selection_id, user_id)` CASCADE; `included`, `recommended`, `origin`
+  (recommended | blueprint | user), `user_override`, `variant_id` → variants
+  SET NULL (contributions only; same contribution, same user), `position`,
+  `score` 0–100, `reasons` JSONB, `requirement_keys` TEXT[], `options` JSONB.
+- `resume_versions`: `selection_id`, `blueprint_id` (SET NULL),
+  `selection_revision`, `selection_snapshot` JSONB (written once).
+- Deleting a career asset removes its blueprint and selection references
+  (`career_asset_deleted`); resume versions keep their snapshot.
+
 ## 4. Data-integrity rules enforced by the database
 
 | Rule | Mechanism |
@@ -315,11 +375,27 @@ job**; `(job_id, created_at DESC)`.
 | One search running at a time | `uq_job_search_runs_running` |
 | One analysis per job | `job_analyses.job_id UNIQUE` |
 | One approved resume per job | `uq_resume_versions_one_approved` |
+| One career selection per job and user | `uq_job_resume_selections_job` |
+| Resume version selection snapshot never changes; its selection/blueprint are the same user's | `trg_resume_versions_selection` |
+| Career references belong to the same user | `career_asset_owner` triggers, composite `(id, user_id)` keys |
 | No duplicate source posting | `uq_jobs_source_job`, `uq_job_source_links_source_id` |
 | Unique skill names / profile names (case-insensitive) | `uq_skills_profile_name`, `uq_job_search_profiles_name` |
+| Saved resume files never change and belong to their version's owner | `trg_resume_artifact_guard` |
+| Approved / superseded resume content never changes | `trg_resume_version_content_guard` |
+| A resume with saved files or a submission cannot be deleted by a cascade | `ON DELETE RESTRICT` on `resume_artifacts.resume_version_id`, `applications.submitted_resume_version_id` |
+| One duplicate suggestion per job pair, both jobs of the same user | `uq_job_duplicate_candidates_pair`, `trg_job_duplicate_candidate_owner_check` |
 | Enumerations | `CHECK … IN (…)` constraints listed above |
 
 ## 5. Migration strategy
+
+**Version numbers.** Files are named `YYYYMMDDNNNN_name.sql`. Since
+`202612200001` the sequence has run ahead of the calendar (e.g.
+`202612240003` exists on 2026-12-19); it is a monotonic sequence, not a
+date. Do not rename applied migrations (sqlx stores each version and
+checksum). Every new migration must use a version greater than the newest
+file; `tests/migrations_test.rs` checks uniqueness, ordering, format and that
+recent migrations have rollback scripts. sqlx applies a lower, unapplied
+version too, so an out-of-order file would run late — avoid it.
 
 1. Add a new file `backend/migrations/<YYYYMMDDNNNN>_<description>.sql`
    (filename order = apply order).

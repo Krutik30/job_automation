@@ -154,17 +154,26 @@ async fn update_record(
     mut input: Value,
 ) -> Result<Value, AppError> {
     let profile_id = get_profile_id(pool, user).await?;
+    // Only the fields sent are changed. In particular an update without
+    // `achievements` keeps them (and the Career Library contributions that
+    // mirror them) instead of resetting them to the create-time default.
+    let present: Vec<String> = input
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
     let json = validate_input(&mut input, columns, required, table)?;
 
     let assignments = columns
         .iter()
+        .filter(|column| present.iter().any(|p| p.as_str() == **column))
         .map(|column| format!("{column} = r.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
 
+    let assignments = if assignments.is_empty() { String::new() } else { format!("{assignments}, ") };
     let sql = format!(
         "UPDATE {table} AS t
-         SET {assignments}, updated_at = NOW()
+         SET {assignments}updated_at = NOW()
          FROM jsonb_populate_record(NULL::{table}, $3::jsonb) AS r
          WHERE t.id = $1 AND t.profile_id = $2
          RETURNING to_jsonb(t)::text"

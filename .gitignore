@@ -2,6 +2,11 @@
 .env
 .env.*
 !.env.example
+# Filled-in deployment/worker configuration (templates end in .example)
+*.env
+!*.env.example
+worker.env
+*.dump
 
 # Rust
 /target
@@ -29,3 +34,13 @@ desktop.ini
 # Local database and application data
 storage/*
 !storage/.gitkeep
+
+# AI worker secrets (Milestone 5)
+worker.env
+
+# Compute node / local stack secrets (only the README is tracked)
+deployment/compute-node/secrets/*
+!deployment/compute-node/secrets/README.md
+# Local file storage (FILE_STORAGE=filesystem during development)
+/storage/*
+!/storage/.gitkeep

@@ -2,15 +2,22 @@ use anyhow::{Context, Result};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::time::Duration;
 
+/// Pool size: `DATABASE_MAX_CONNECTIONS`, else the deployment profile's
+/// default (10, or 5 on the cloud profiles). Idle connections close after
+/// five minutes so a quiet small server does not hold PostgreSQL backends
+/// (each one costs PostgreSQL memory).
 pub async fn create_pool(database_url: &str) -> Result<PgPool> {
+    let max = crate::config::deployment::current().database_max_connections;
     let pool = PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(max)
+        .min_connections(0)
+        .idle_timeout(Some(Duration::from_secs(300)))
         .acquire_timeout(Duration::from_secs(10))
         .connect(database_url)
         .await
         .context("Failed to connect to PostgreSQL")?;
 
-    tracing::info!("Connected to PostgreSQL");
+    tracing::info!(max_connections = max, "Connected to PostgreSQL");
 
     Ok(pool)
 }

@@ -66,6 +66,15 @@ pub struct SearchPreferences {
     pub max_age_days: i32,
     pub auto_analyze: bool,
     pub updated_at: DateTime<Utc>,
+    /// Discovery scope of this run: india | global | all. Empty for quick
+    /// searches and runs from before scopes (treated as `all`).
+    #[sqlx(default)]
+    pub scope: String,
+    /// The user's own sources for this scope (empty = every source that
+    /// serves it). Filled by profile runs; never stored with preferences.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub scope_sources: Vec<String>,
 }
 
 impl Default for SearchPreferences {
@@ -82,6 +91,8 @@ impl Default for SearchPreferences {
             max_age_days: 30,
             auto_analyze: true,
             updated_at: Utc::now(),
+            scope: String::new(),
+            scope_sources: Vec::new(),
         }
     }
 }
@@ -262,7 +273,30 @@ pub struct SourceResult {
     /// Discovery-layer counters (queries, boards, pages, robots, quota…).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovery: Option<Value>,
+    // --- Discovery Intelligence (metrics_version 1; absent in older runs) ---
+    /// Saved postings with an empty description.
+    pub missing_description: usize,
+    /// Postings dropped because they are clearly in the other scope.
+    pub outside_scope: usize,
+    /// Saved postings by region (india, remote_india, …).
+    pub regions: std::collections::BTreeMap<String, usize>,
+    /// Postings not saved, by reason (filter reasons, invalid_record, …).
+    pub reject_reasons: std::collections::BTreeMap<String, usize>,
+    /// Saved postings whose extraction was flagged low confidence (v2).
+    pub low_confidence: usize,
 }
+
+/// Version of the run metrics recorded in `job_search_runs.metrics_version`
+/// and `source_results`. Runs before it have `NULL` and are shown as
+/// "not recorded" (never estimated).
+/// 2: adds `job_search_runs.metrics` (sources selected / zero results,
+/// unique employers, retained, low-confidence extractions).
+pub const METRICS_VERSION: i16 = 2;
+
+/// Parser version of the shared posting normalisation (`JobInput::clean`
+/// and the source adapters), stored on each source link. Bump when
+/// extraction or normalisation changes how fields are produced.
+pub const PARSER_VERSION: i16 = 1;
 
 impl SourceResult {
     fn new(source: &str) -> Self {
@@ -500,8 +534,16 @@ pub async fn begin_run(
 ) -> Result<Uuid, StartError> {
     // Sources disabled in Source Management are skipped by every search.
     let disabled = super::catalog::disabled(pool).await?;
-    let enabled: Vec<String> = enabled_feed_sources(prefs).into_iter().filter(|s| !disabled.contains(s)).collect();
-    if enabled.is_empty() {
+    let enabled: Vec<String> = enabled_feed_sources(prefs)
+        .into_iter()
+        .filter(|s| !disabled.contains(s) && super::scope::allowed(&prefs.scope, s, &prefs.scope_sources))
+        .collect();
+    // A scope may have no feed (e.g. India without an Adzuna key) and still
+    // run its discovery layers (career pages, ATS boards, web search).
+    let layers = super::web::layer_status()
+        .iter()
+        .any(|(id, on, _)| *on && super::scope::allowed(&prefs.scope, id, &prefs.scope_sources));
+    if enabled.is_empty() && (prefs.scope.is_empty() || !layers) {
         return Err(StartError::NoSources);
     }
 
@@ -517,8 +559,8 @@ pub async fn begin_run(
 
     let initial: Vec<SourceResult> = enabled.iter().map(|s| SourceResult::new(s)).collect();
     let inserted = sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO job_search_runs (status, \"trigger\", source_results, profile_id, profile_name, criteria, user_id)
-         VALUES ('running', $1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO job_search_runs (status, \"trigger\", source_results, profile_id, profile_name, criteria, user_id, scope)
+         VALUES ('running', $1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(trigger)
     .bind(json!(initial))
@@ -526,6 +568,7 @@ pub async fn begin_run(
     .bind(profile.map(|p| p.name.clone()))
     .bind(profile.map(|p| p.criteria.clone()))
     .bind(user_id)
+    .bind(Some(prefs.scope.as_str()).filter(|s| !s.is_empty()).map(super::scope::of))
     .fetch_one(pool)
     .await;
 
@@ -704,11 +747,21 @@ async fn fetch_source(
 /// one entry, in the configured order, whether it succeeded or not.
 pub async fn fetch_sources(ctx: &SourceContext, prefs: &SearchPreferences) -> Vec<FetchedSource> {
     let enabled = enabled_feed_sources(prefs);
+    // DISCOVERY_MAX_CONCURRENT_SOURCES (0 = all at once, the default):
+    // small servers bound parallel HTTP fetches and parsed responses.
+    let limit = crate::config::deployment::current().discovery_max_concurrent_sources;
+    let permits = (limit > 0).then(|| std::sync::Arc::new(tokio::sync::Semaphore::new(limit)));
     let mut set = JoinSet::new();
     for source in enabled.iter().cloned() {
         let ctx = ctx.clone();
         let prefs = prefs.clone();
+        let permits = permits.clone();
         set.spawn(async move {
+            // The per-source timeout starts once a slot is free.
+            let _permit = match &permits {
+                Some(p) => p.clone().acquire_owned().await.ok(),
+                None => None,
+            };
             let started = Instant::now();
             let result = match tokio::time::timeout(SOURCE_TIMEOUT, fetch_source(&ctx, &source, &prefs)).await {
                 Ok(result) => result,
@@ -937,14 +990,30 @@ async fn upsert_link(
     if clean.source_job_id.is_none() {
         return Ok(());
     }
+    // Provenance (Discovery Intelligence): canonical URL, content hash,
+    // how the fields were extracted and by which parser version. The first
+    // discovery time is never changed; last seen / fetched move forward.
+    let method = posting
+        .metadata
+        .get("extraction_method")
+        .and_then(Value::as_str)
+        .map(|m| m.chars().take(30).collect::<String>())
+        .unwrap_or_else(|| if posting.source == "manual" { "manual".into() } else { "source_api".into() });
     sqlx::query(
-        "INSERT INTO job_source_links (job_id, source, source_job_id, job_url, apply_url, posted_at, match_reason, user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "INSERT INTO job_source_links (job_id, source, source_job_id, job_url, apply_url, posted_at, match_reason, user_id,
+                                       canonical_url, content_hash, extraction_method, parser_version, last_fetched_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
          ON CONFLICT (user_id, source, source_job_id) WHERE source_job_id IS NOT NULL DO UPDATE SET
             last_seen_at = NOW(),
+            last_fetched_at = NOW(),
+            listing_status = 'active',
             job_url = COALESCE(EXCLUDED.job_url, job_source_links.job_url),
             apply_url = COALESCE(EXCLUDED.apply_url, job_source_links.apply_url),
-            posted_at = COALESCE(EXCLUDED.posted_at, job_source_links.posted_at)",
+            posted_at = COALESCE(EXCLUDED.posted_at, job_source_links.posted_at),
+            canonical_url = COALESCE(EXCLUDED.canonical_url, job_source_links.canonical_url),
+            content_hash = EXCLUDED.content_hash,
+            extraction_method = EXCLUDED.extraction_method,
+            parser_version = EXCLUDED.parser_version",
     )
     .bind(job_id)
     .bind(&clean.source)
@@ -954,10 +1023,47 @@ async fn upsert_link(
     .bind(clean.posted_at)
     .bind(reason)
     .bind(user_id)
+    .bind(&clean.url_normalized)
+    .bind(&posting.content_hash)
+    .bind(method)
+    .bind(PARSER_VERSION)
     .execute(pool)
     .await?;
     Ok(())
 }
+
+/// Record that `job` may duplicate `other` (pending review). Stored once per
+/// pair, whatever the order.
+pub async fn record_duplicate_candidate(
+    pool: &PgPool,
+    user_id: Uuid,
+    job: Uuid,
+    other: Uuid,
+    score: f32,
+    reasons: &[&str],
+) -> Result<(), sqlx::Error> {
+    if job == other {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO job_duplicate_candidates (user_id, job_id, candidate_job_id, score, reasons, rules_version)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (user_id, LEAST(job_id, candidate_job_id), GREATEST(job_id, candidate_job_id)) DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(job)
+    .bind(other)
+    .bind(score)
+    .bind(reasons.iter().map(|r| r.to_string()).collect::<Vec<_>>())
+    .bind(DEDUP_RULES_VERSION)
+    .execute(pool)
+    .await?;
+    record_event(pool, job, "possible_duplicate", "Possibly the same vacancy as another saved job; review it under Possible duplicates").await?;
+    Ok(())
+}
+
+/// Version of the duplicate rules (`dedup.rs`) stored with each candidate.
+pub const DEDUP_RULES_VERSION: i16 = 1;
 
 /// An existing job considered as a possible duplicate of a new posting.
 #[derive(Debug, FromRow)]
@@ -969,6 +1075,17 @@ struct DuplicateCandidate {
     url_normalized: Option<String>,
     location: Option<String>,
     description: String,
+    requisition: Option<String>,
+}
+
+/// Employer requisition id from source metadata (Greenhouse
+/// `requisition_id`; other keys when an adapter provides them).
+pub fn requisition_of(metadata: &Value) -> Option<&str> {
+    ["requisition_id", "req_id", "requisitionId", "job_req_id"]
+        .iter()
+        .find_map(|k| metadata.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && r.len() <= 100)
 }
 
 async fn insert_job(
@@ -1163,7 +1280,9 @@ pub async fn upsert_posting(
 
     // --- 3. New posting: conservative duplicate / repost detection -------------
     let candidates = sqlx::query_as::<_, DuplicateCandidate>(
-        "SELECT id, source, source_job_id, fingerprint, url_normalized, location, description
+        "SELECT id, source, source_job_id, fingerprint, url_normalized, location, description,
+                COALESCE(source_metadata->>'requisition_id', source_metadata->>'req_id', source_metadata->>'requisitionId',
+                         source_metadata->>'job_req_id') AS requisition
          FROM jobs
          WHERE user_id = $3 AND (($1::text IS NOT NULL AND url_normalized = $1) OR fingerprint = $2)
          ORDER BY created_at
@@ -1179,21 +1298,25 @@ pub async fn upsert_posting(
         url_normalized: clean.url_normalized.as_deref(),
         location: clean.location.as_deref(),
         description: &clean.description,
+        requisition: requisition_of(&posting.metadata),
     };
     let mut decision: Option<(DuplicateCandidate, dedup::Match)> = None;
+    // Level 4: possible duplicates (recorded for review, never merged).
+    let mut probable: Vec<(Uuid, f32, Vec<&'static str>)> = Vec::new();
     for candidate in candidates {
-        let found = dedup::classify(
-            &incoming,
-            &dedup::Posting {
-                fingerprint: &candidate.fingerprint,
-                url_normalized: candidate.url_normalized.as_deref(),
-                location: candidate.location.as_deref(),
-                description: &candidate.description,
-            },
-        );
-        if let Some(kind) = found {
+        let existing = dedup::Posting {
+            fingerprint: &candidate.fingerprint,
+            url_normalized: candidate.url_normalized.as_deref(),
+            location: candidate.location.as_deref(),
+            description: &candidate.description,
+            requisition: candidate.requisition.as_deref(),
+        };
+        if let Some(kind) = dedup::classify(&incoming, &existing) {
             decision = Some((candidate, kind));
             break;
+        }
+        if let Some((score, reasons)) = dedup::probable(&incoming, &existing) {
+            probable.push((candidate.id, score, reasons));
         }
     }
 
@@ -1227,6 +1350,7 @@ pub async fn upsert_posting(
             .execute(pool)
             .await?;
             let reason = match kind {
+                dedup::Match::SameRequisition => "same employer requisition id",
                 dedup::Match::SameUrl => "same URL",
                 dedup::Match::SameContent => "same company, title, location and description",
             };
@@ -1237,6 +1361,9 @@ pub async fn upsert_posting(
             Some(id) => {
                 upsert_link(pool, user_id, id, posting, clean, "origin").await?;
                 record_event(pool, id, "created", &format!("Discovered via {name}")).await?;
+                for (other, score, reasons) in &probable {
+                    record_duplicate_candidate(pool, user_id, id, *other, *score, reasons).await?;
+                }
                 Ok(Upsert::Inserted(id))
             }
             // Inserted concurrently by another request.
@@ -1286,6 +1413,16 @@ pub async fn record_board_check(
     .bind(user_id)
     .fetch_all(pool)
     .await?;
+    // Provenance: this source no longer lists these postings.
+    let ids: Vec<Uuid> = missing.iter().map(|(id, _)| *id).collect();
+    if !ids.is_empty() {
+        sqlx::query("UPDATE job_source_links SET listing_status = 'not_seen' WHERE job_id = ANY($1) AND source = $2 AND user_id = $3")
+            .bind(&ids)
+            .bind(source)
+            .bind(user_id)
+            .execute(pool)
+            .await?;
+    }
     let name = sources::source_name(source);
     for (id, misses) in &missing {
         let note = match *misses {
@@ -1331,6 +1468,47 @@ fn error_kind_name(kind: SourceErrorKind) -> Option<String> {
         .and_then(|v| v.as_str().map(str::to_string))
 }
 
+/// Classify up to `batch` jobs that have no region yet (jobs saved before
+/// regions existed, manual jobs). Called by the leader's watchdog; bounded
+/// so a large backlog never loads at once. Returns how many were done.
+pub async fn classify_unclassified(pool: &PgPool, batch: i64) -> Result<usize, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Uuid, Option<String>, String, Option<String>)>(
+        "SELECT id, location, work_arrangement, source_metadata->>'country'
+         FROM jobs WHERE region IS NULL OR region_rules_version IS NULL OR region_rules_version < $2
+         ORDER BY created_at DESC LIMIT $1",
+    )
+    .bind(batch.clamp(1, 1000))
+    .bind(super::region::RULES_VERSION)
+    .fetch_all(pool)
+    .await?;
+    for (id, location, arrangement, country) in &rows {
+        let class = super::region::classify(location.as_deref(), arrangement, country.as_deref());
+        set_region(pool, *id, &class).await?;
+    }
+    Ok(rows.len())
+}
+
+/// Scope of a run (`all` for quick searches and older runs).
+fn active_scope(prefs: &SearchPreferences) -> String {
+    super::scope::of(&prefs.scope).to_string()
+}
+
+/// Store a job's region classification (rules version included).
+pub async fn set_region(pool: &PgPool, job_id: Uuid, class: &super::region::Classification) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE jobs SET region = $2, country_code = $3, eligibility = $4, region_rules_version = $5, india_eligible = $6 WHERE id = $1",
+    )
+    .bind(job_id)
+    .bind(class.region.id())
+    .bind(class.country_code)
+    .bind(&class.eligibility)
+    .bind(super::region::RULES_VERSION)
+    .bind(class.india_eligible)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn run_search(
     pool: &PgPool,
     run_id: Uuid,
@@ -1345,8 +1523,13 @@ async fn run_search(
         .ok_or_else(|| sqlx::Error::Protocol("search run has no owner".into()))?;
     let disabled = super::catalog::disabled(pool).await?;
     let mut active = prefs.clone();
-    active.enabled_sources.retain(|s| !disabled.contains(&s.trim().to_ascii_lowercase()));
+    active.enabled_sources.retain(|s| {
+        let id = s.trim().to_ascii_lowercase();
+        !disabled.contains(&id) && super::scope::allowed(&active_scope(prefs), &id, &prefs.scope_sources)
+    });
     let prefs = &active;
+    let run_started = Utc::now();
+    let mut employers: std::collections::HashSet<String> = std::collections::HashSet::new();
     let ctx = SourceContext::default();
     let mut fetched = fetch_sources(&ctx, prefs).await;
     // Internet discovery layers (web search, ATS registry, career pages)
@@ -1379,6 +1562,9 @@ async fn run_search(
 
         sr.status = "ok".into();
         sr.discovery = sf.discovery.clone();
+        if !sf.fetch.rejected.is_empty() {
+            sr.reject_reasons.insert("invalid_source_record".into(), sf.fetch.rejected.len());
+        }
         super::catalog::record_sync(pool, &source, Ok(sf.fetch.raw_count)).await;
         sr.requests = sf.requests;
         sr.fetched = sf.fetch.raw_count;
@@ -1395,8 +1581,14 @@ async fn run_search(
         let filter = Filter { prefs, keywords: local_keywords, cutoff, criteria };
 
         for posting in sf.fetch.postings {
-            if filter.reject_reason(&posting).is_some() || (sr.matched >= limit && !filter.show_all()) {
+            if let Some(reason) = filter.reject_reason(&posting) {
                 sr.skipped += 1;
+                *sr.reject_reasons.entry(reason.to_string()).or_default() += 1;
+                continue;
+            }
+            if sr.matched >= limit && !filter.show_all() {
+                sr.skipped += 1;
+                *sr.reject_reasons.entry("per_source_limit".into()).or_default() += 1;
                 continue;
             }
             sr.matched += 1;
@@ -1405,9 +1597,24 @@ async fn run_search(
                 Ok(clean) => clean,
                 Err(_) => {
                     sr.rejected += 1;
+                    *sr.reject_reasons.entry("invalid_record".into()).or_default() += 1;
                     continue;
                 }
             };
+            // Region (India / Global) from the location, the work
+            // arrangement and the source's own eligibility hint.
+            let hint = posting.metadata.get("country").and_then(Value::as_str);
+            let class = super::region::classify(clean.location.as_deref(), &clean.work_arrangement, hint);
+            if !super::scope::region_allowed(&active_scope(prefs), class.region, class.india_eligible) {
+                sr.matched -= 1;
+                sr.skipped += 1;
+                sr.outside_scope += 1;
+                *sr.reject_reasons.entry("outside_scope".into()).or_default() += 1;
+                continue;
+            }
+            if clean.description.trim().is_empty() {
+                sr.missing_description += 1;
+            }
             // Cross-source copies (also within this run) are detected
             // conservatively in `upsert_posting`; a matching title alone is
             // not enough to merge.
@@ -1419,6 +1626,18 @@ async fn run_search(
                 let terms = criteria.matched_terms(&posting);
                 if let Err(error) = record_profile_match(pool, job_id, run_id, criteria, &terms).await {
                     tracing::warn!(%job_id, %error, "Could not link job to search profile");
+                }
+            }
+            if let Ok(Upsert::Inserted(id) | Upsert::Updated(id)) = &saved {
+                if let Err(error) = set_region(pool, *id, &class).await {
+                    tracing::warn!(job_id = %id, %error, "Could not store the job's region");
+                }
+            }
+            if saved.is_ok() {
+                *sr.regions.entry(class.region.id().to_string()).or_default() += 1;
+                employers.insert(clean.company.trim().to_lowercase());
+                if posting.metadata.get("extraction_confidence").and_then(Value::as_str) == Some("low") {
+                    sr.low_confidence += 1;
                 }
             }
             match saved {
@@ -1472,6 +1691,66 @@ async fn run_search(
     } else {
         ("running", None)
     };
+
+    // Discovery Intelligence: run-level aggregates. Duplicate candidates
+    // and expiries are counted from rows written since this run started
+    // (one search runs per user at a time).
+    let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut regions: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for r in &results {
+        for (k, v) in &r.reject_reasons {
+            *reasons.entry(k.clone()).or_default() += v;
+        }
+        for (k, v) in &r.regions {
+            *regions.entry(k.clone()).or_default() += v;
+        }
+    }
+    let candidates = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM job_duplicate_candidates WHERE user_id = $1 AND created_at >= $2",
+    )
+    .bind(user_id)
+    .bind(run_started)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    // Postings inferred expired during this run (missing from their board
+    // in consecutive checks; see `record_board_check`).
+    let expired = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM job_events e JOIN jobs j ON j.id = e.job_id
+         WHERE j.user_id = $1 AND e.event_type = 'source_missing' AND e.note LIKE '%inferred expired%'
+           AND e.created_at >= $2",
+    )
+    .bind(user_id)
+    .bind(run_started)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    let outside: usize = results.iter().map(|r| r.outside_scope).sum();
+    let metrics = json!({
+        "sources_selected": prefs.enabled_sources.len(),
+        "sources_attempted": results.len(),
+        "sources_succeeded": results.iter().filter(|r| r.status == "ok").count(),
+        "sources_failed": results.iter().filter(|r| r.status == "failed").count(),
+        "sources_zero_results": results.iter().filter(|r| r.status == "ok" && r.fetched == 0).count(),
+        "unique_employers": employers.len(),
+        "retained": results.iter().map(|r| r.inserted + r.updated + r.unchanged + r.duplicates).sum::<usize>(),
+        "low_confidence": results.iter().map(|r| r.low_confidence).sum::<usize>(),
+    });
+    sqlx::query(
+        "UPDATE job_search_runs SET metrics_version = $2, rejected_reasons = $3, region_counts = $4,
+                duplicate_candidates = $5, expired = $6, outside_scope = $7, metrics = $8
+         WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(METRICS_VERSION)
+    .bind(json!(reasons))
+    .bind(json!(regions))
+    .bind(candidates as i32)
+    .bind(expired as i32)
+    .bind(outside as i32)
+    .bind(&metrics)
+    .execute(pool)
+    .await?;
 
     sqlx::query(
         "UPDATE job_search_runs SET

@@ -104,6 +104,12 @@ pub struct MasterProfile {
     pub education: Vec<EducationRecord>,
     pub certifications: Vec<CertificationRecord>,
     pub evidence: Vec<EvidenceRecord>,
+    /// Years of experience of the whole dated work history, set on a
+    /// composed (job-specific) profile so that leaving older roles out of a
+    /// resume does not reduce the years the user can truthfully state.
+    /// Never serialized: snapshots and the profile hash are unchanged.
+    #[serde(skip)]
+    pub total_years_override: Option<f32>,
 }
 
 /// One user's master profile (never another user's: Milestone 5.1).
@@ -175,6 +181,7 @@ pub async fn load(pool: &PgPool, user_id: Uuid) -> Result<MasterProfile, sqlx::E
         education,
         certifications,
         evidence,
+        total_years_override: None,
     })
 }
 
@@ -251,6 +258,9 @@ impl MasterProfile {
 
     /// Years of dated work experience (overlaps merged), rounded to 0.5.
     pub fn total_years(&self) -> Option<f32> {
+        if self.total_years_override.is_some() {
+            return self.total_years_override;
+        }
         let today = Utc::now().date_naive();
         let mut ranges: Vec<(NaiveDate, NaiveDate)> = self
             .experiences
@@ -495,6 +505,7 @@ pub mod fixtures {
                 credential_url: None,
             }],
             evidence: vec![],
+            total_years_override: None,
         }
     }
 }

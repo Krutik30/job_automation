@@ -21,7 +21,12 @@ export interface Job {
  // Milestone 3 (list rows)
  expires_at?:string|null; experience_min?:number|null; experience_max?:number|null; required_skills?:string[]|null;
  profile_names?:string[]|null; match_tier?:number;
+ // India / Global (region null = not classified yet) and duplicates
+ region?:Region|null; country_code?:string|null; eligibility?:string|null; duplicate_of?:string|null; possible_duplicates?:number;
 }
+export type Region='india'|'remote_india'|'hybrid_india'|'global_remote'|'country'|'unknown'
+export type DiscoveryScope='india'|'global'|'all'
+export const REGION_LABEL:Record<Region,string>={india:'India',remote_india:'Remote (India)',hybrid_india:'Hybrid (India)',global_remote:'Global remote',country:'Other country',unknown:'Location unknown'}
 export interface EvidenceRef { kind:string; id?:string|null; label:string }
 /** Legacy (pre-Milestone 2) Ollama match result. */
 export interface MatchDetails {
@@ -109,6 +114,8 @@ export interface SearchProfileInput {
  salary_min?:number|null; salary_currency?:string|null; preferred_companies:string[]; excluded_companies:string[];
  enabled_sources:string[]; max_results_per_source:number; max_age_days:number; auto_analyze:boolean;
  schedule_enabled:boolean; schedule_interval_hours:number;
+ /** india (default for new profiles) | global | all */
+ discovery_scope?:DiscoveryScope;
 }
 export interface SearchProfile extends SearchProfileInput {
  id:string; next_run_at?:string|null; last_run_at?:string|null; last_run_id?:string|null;

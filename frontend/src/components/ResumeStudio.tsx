@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { listJobs, type Job } from '../api/jobs'
 import { createCareerRecord } from '../api/career'
 import {
-  analyzeJobDescription, approveVersion, confirmClaim, duplicateVersion, downloadExport,
+  approveVersion, confirmClaim, duplicateVersion, downloadExport,
   generateResume, getVersion, listVersions, regenerateSection, saveVersion, statusLabel,
-  type Claim, type JdAnalysisResponse, type JdProfile, type ResumeContent,
+  type Claim, type JdProfile, type ResumeContent,
   type ResumeVersion, type Section, type VersionSummary,
 } from '../api/resume'
+import type { SelectionView } from '../api/composition'
+import CareerSelection from './CareerSelection'
 import ResumeImport from './ResumeImport'
 import './ResumeStudio.css'
+import HelpLink from '../help/HelpLink'
 
 interface Props {
   /** Job selected from the Job Inbox ("Open in Resume Studio"). */
@@ -27,6 +30,7 @@ const month = (d?: string | null) => {
 const range = (s?: string | null, e?: string | null, current = false) =>
   [month(s), current ? 'Present' : month(e)].filter(Boolean).join(' – ')
 const err = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
+const STANDARD_SECTIONS = ['summary', 'skills', 'experience', 'projects', 'education', 'certifications']
 const exportable = (c: Claim) => c.included && ['verified', 'rewritten', 'user_confirmed'].includes(c.status) && c.text.trim() !== ''
 
 /** Prefix of client-side ids for statements not saved yet (the server assigns real ids). */
@@ -102,6 +106,7 @@ function ClaimEditor({ claim, readOnly, busy, onChange, onConfirm }: {
     <div className="claim-meta">
       <span className={`claim-badge badge-${claim.status}`}>{statusLabel[claim.status]}</span>
       {claim.origin === 'ai' && claim.decision === 'pending' && <span className="claim-badge badge-ai">AI suggestion</span>}
+      {claim.origin === 'variant' && <span className="claim-badge badge-ai" title="An approved wording from your Career Library">Approved wording</span>}
       <button type="button" className="link" onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Evidence'} ({claim.evidence.length})</button>
       {!readOnly && claim.origin === 'ai' && claim.decision === 'pending' && <>
         <button type="button" className="link" onClick={() => onChange(c => { c.decision = 'accepted' })}>Accept</button>
@@ -138,7 +143,9 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
   const [compareId, setCompareId] = useState('original')
   const [compareVersion, setCompareVersion] = useState<ResumeVersion | null>(null)
   const [answers, setAnswers] = useState<Record<string, string>>({})
-  const [jdPreview, setJdPreview] = useState<JdAnalysisResponse | null>(null)
+  /** Career selection workspace open (it opens by itself when the job has no resume yet). */
+  const [showSelection, setShowSelection] = useState(false)
+  const [selection, setSelection] = useState<SelectionView | null>(null)
 
   const readOnly = !version || version.status !== 'draft'
 
@@ -164,19 +171,12 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
   useEffect(() => { loadJobs() }, [loadJobs])
 
   useEffect(() => {
-    setError(''); setNotice(''); setJdPreview(null); setCompareId('original')
+    setError(''); setNotice(''); setCompareId('original'); setSelection(null); setShowSelection(false)
     refreshVersions(jobId).catch(e => setError(err(e, 'Could not load resume versions')))
   }, [jobId, refreshVersions])
 
   /** Ask before discarding unsaved edits. */
   const canLeave = () => !dirty || window.confirm('You have unsaved changes in this resume. Discard them?')
-
-  const analyzeJd = async () => {
-    if (!jobId) return
-    setBusy('Analyzing the job description'); setError(''); setNotice('')
-    try { setJdPreview(await analyzeJobDescription(jobId)) }
-    catch (e) { setError(err(e, 'Job description analysis failed')) } finally { setBusy('') }
-  }
 
   const generate = useCallback(async (job: string) => {
     if (!job) return
@@ -185,6 +185,7 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
       const v = await generateResume(job)
       showVersion(v)
       setTab('editor')
+      setShowSelection(false)
       setVersions(await listVersions(job))
     } catch (e) { setError(err(e, 'Generation failed to start')) } finally { setBusy('') }
   }, [showVersion])
@@ -248,6 +249,8 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
   const duplicate = () => version && run('Copying', () => duplicateVersion(version.id), 'Editable copy created.')
 
   const selectedJob = jobs.find(j => j.id === jobId)
+  /** The workspace is always shown while the job has no resume yet. */
+  const selectionOpen = showSelection || (!!jobId && !version)
   const lines = useMemo(() => (draft ? sectionLines(draft) : null), [draft])
   const otherLines = useMemo(() => (compareVersion?.content ? sectionLines(compareVersion.content) : null), [compareVersion])
 
@@ -275,7 +278,7 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
       <div>
         <p className="eyebrow">CAREER TOOLS · RESUME STUDIO</p>
         <h1>Resume Studio</h1>
-        <p className="subtitle">Tailored, evidence-backed resumes for a specific job. Every statement links to your saved career records.</p>
+        <p className="subtitle">Tailored, evidence-backed resumes for a specific job. Every statement links to your saved career records. <HelpLink article="resume-studio">How Resume Studio works</HelpLink></p>
       </div>
     </div>
 
@@ -285,9 +288,11 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
         {jobs.map(j => <option key={j.id} value={j.id}>{j.title} — {j.company}</option>)}
       </select>
       <button type="button" className="rs-small" title="Reload jobs from the Job Inbox" onClick={loadJobs}>↻</button>
-      <button type="button" className="rs-secondary" disabled={!jobId || !!busy} onClick={() => void analyzeJd()}>Analyze job description</button>
+      <button type="button" className={`rs-secondary ${selectionOpen ? 'active' : ''}`} disabled={!jobId} aria-expanded={selectionOpen}
+        onClick={() => setShowSelection(o => !o)}>1. Career selection{selection ? ` (${selection.summary.covered_by_selection}/${selection.summary.supported_total})` : ''}</button>
       <button type="button" className="rs-primary" disabled={!jobId || !!busy || version?.status === 'generating'}
-        onClick={() => { if (canLeave()) void generate(jobId) }}>✨ Generate tailored resume</button>
+        title="Composes the resume from this job's saved career selection (the recommended selection is created first if there is none)"
+        onClick={() => { if (canLeave()) void generate(jobId) }}>2. ✨ Generate tailored resume</button>
       {versions.length > 0 && <select aria-label="Version" value={version?.id ?? ''}
         onChange={e => { const id = e.target.value; if (canLeave()) void run('Loading', () => getVersion(id)) }}>
         {versions.map(v => <option key={v.id} value={v.id}>v{v.version_number} · {v.status}{v.coverage_score != null ? ` · ${v.coverage_score}% coverage` : ''} · {new Date(v.created_at).toLocaleString()}</option>)}
@@ -299,21 +304,20 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
     {error && <div className="alert alert-error" role="alert"><strong>Something went wrong</strong><p>{error}</p></div>}
     {notice && <div className="alert alert-success" role="status"><p>{notice}</p></div>}
 
-    {tab !== 'import' && jdPreview && jdPreview.job_id === jobId && <div className="rs-jd-preview">
+    {tab !== 'import' && jobId && selectionOpen && <div className="rs-selection">
       <div className="rs-section-head">
-        <h3>Job description analysis ({jdPreview.analysis.source === 'ai' ? `Ollama ${jdPreview.analysis.model ?? ''}` : 'rules-based'})</h3>
-        <button type="button" className="rs-small" onClick={() => setJdPreview(null)}>Hide</button>
+        <h3>Career selection for {selectedJob ? `${selectedJob.title} at ${selectedJob.company}` : 'this job'}</h3>
+        {version && <button type="button" className="rs-small" onClick={() => setShowSelection(false)}>Hide</button>}
       </div>
-      {jdPreview.warnings.length > 0 && <ul className="rs-warn-list">{jdPreview.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
-      <JdDetails jd={jdPreview.analysis} />
-      <p className="rs-hint">Preview only — nothing is saved. Generating a resume analyzes the job again and stores the analysis with that version.</p>
+      <p className="rs-hint">Choose which parts of your career this job's resume uses. Save the selection, then generate: only the selected employment lines, projects and skills are used, and anything the job asks for that your records do not show is reported as a gap, never claimed.</p>
+      <CareerSelection jobId={jobId} onChange={setSelection} />
     </div>}
 
     {tab === 'import' ? <div className="rs-import"><div className="rs-section-head"><h3>Import your existing resume</h3><button className="rs-small" onClick={() => setTab('editor')}>Back to editor</button></div><ResumeImport /></div> : !jobId ? <div className="rs-empty">
       <h3>Choose a job</h3><p>Pick a job above, or open a job in the Job Inbox and click <b>Open in Resume Studio</b>.</p>
     </div> : !version ? <div className="rs-empty">
       <h3>No resume for {selectedJob ? `${selectedJob.title} at ${selectedJob.company}` : 'this job'} yet</h3>
-      <p>Optionally <b>Analyze job description</b> first, then <b>Generate tailored resume</b>: Ollama (when configured) analyzes the job and your saved career profile and rewrites the wording for this role. Facts (employers, titles, dates) always come from your records; without Ollama the resume is assembled from your saved wording.</p>
+      <p>Review the <b>career selection</b> above, save it, then <b>Generate tailored resume</b>. The resume is composed only from the selected parts of your career; the AI (when configured and allowed) improves the wording, never the facts. Without AI the resume uses your saved wording.</p>
     </div> : version.status === 'generating' ? <div className="rs-empty">
       <div className="rs-spinner big" /><h3>Generating v{version.version_number}…</h3><p>{version.progress ?? 'Working'} — local models can take a few minutes.</p>
     </div> : version.status === 'failed' ? <div className="alert alert-error"><strong>Generation failed</strong><p>{version.error}</p></div> : draft && <>
@@ -331,6 +335,8 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
           {readOnly && <button className="rs-secondary" disabled={!!busy} onClick={() => void duplicate()}>Create editable copy</button>}
         </div>
       </div>
+      {version.selection_revision != null && <p className="rs-meta">Composed from this job's career selection (revision {version.selection_revision}){version.selection?.settings.ai_tailoring === false ? ' · AI rewording off' : ''}.</p>}
+      {version.selection_changed && <p className="rs-note">The career selection for this job changed after this version was generated. Generate a new version to use it; this version keeps its own snapshot.</p>}
       {version.profile_changed && <p className="rs-note">Your career profile changed after this version was generated. Regenerate sections (or the whole resume) to use the latest records.</p>}
       {version.warnings.length > 0 && <details className="rs-warnings"><summary>{version.warnings.length} generation note(s)</summary><ul>{version.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></details>}
       {!readOnly && version.approval_blockers.length > 0 && <div className="rs-blockers"><b>Before approving:</b><ul>{version.approval_blockers.map((b, i) => <li key={i}>{b}</li>)}</ul></div>}
@@ -338,7 +344,7 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
       <div className="rs-tabs">
         {(['editor', 'preview', 'compare', 'coverage', 'story'] as Tab[]).map(t =>
           <button key={t} className={`rs-tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
-            {{ editor: 'Editor', preview: 'Preview & export', compare: 'Compare', coverage: `JD coverage${version.coverage ? ` ${version.coverage.score}%` : ''}`, story: 'Career story', import: '' }[t]}
+            {{ editor: 'Editor', preview: 'Preview & export', compare: 'Compare', coverage: version.readiness ? `Readiness ${version.readiness.score}` : `JD coverage${version.coverage ? ` ${version.coverage.score}%` : ''}`, story: 'Career story', import: '' }[t]}
           </button>)}
       </div>
 
@@ -422,6 +428,10 @@ export default function ResumeStudio({ requestedJobId, requestToken }: Props) {
         </div>}
       </div>}
 
+      {tab === 'coverage' && version.readiness && <div className="rs-readiness">
+        <div className="rs-score"><b>{version.readiness.score}</b><span>Resume Readiness — how well this version presents the evidence selected for the job. It is separate from Job Fit (how well your evidence matches the role) and is not a hiring probability. Requirements your records do not support are evidence gaps (listed in the career selection and below), never Readiness problems. <HelpLink article="job-fit">Job Fit vs Readiness</HelpLink></span></div>
+        <ul>{version.readiness.parts.map(p => <li key={p.name}><b>{p.name}</b> {p.score}/100 <small>(weight {p.weight})</small><br /><small>{p.detail}</small></li>)}</ul>
+      </div>}
       {tab === 'coverage' && version.coverage && version.jd_analysis && <div className="rs-coverage">
         <div className="rs-score"><b>{version.coverage.score}%</b><span>JD keyword coverage · {version.coverage.required_covered}/{version.coverage.required_total} required · {version.coverage.preferred_covered}/{version.coverage.preferred_total} preferred</span></div>
         <div className="rs-terms">{version.coverage.items.map(i => <span key={i.term} className={`rs-term ${i.in_resume ? 'in' : i.in_profile ? 'can' : 'no'}`}
@@ -463,23 +473,29 @@ function ResumePreview({ content }: { content: ResumeContent }) {
   const projects = content.projects.filter(p => p.included)
   const education = content.education.filter(e => e.included)
   const certs = content.certifications.filter(c => c.included)
+  const sections: Record<string, ReactNode> = {
+    summary: summary.length > 0 && <><h3>Professional Summary</h3><p>{summary.map(c => c.text).join(' ')}</p></>,
+    skills: skills.length > 0 && <><h3>Technical Skills</h3>{skills.map(g => <p key={g.category}><b>{g.category}:</b> {g.skills.map(s => s.name).join(', ')}</p>)}</>,
+    experience: experience.length > 0 && <><h3>Professional Experience</h3>{experience.map(e => <div key={e.record_id} className="rs-page-entry">
+      <p className="rs-page-title">{e.title} | {e.company}</p>
+      <p className="rs-page-meta">{[e.location, range(e.start_date, e.end_date, e.is_current), e.employment_type].filter(Boolean).join(' | ')}</p>
+      <ul>{e.bullets.filter(exportable).map(b => <li key={b.id}>{b.text}</li>)}</ul></div>)}</>,
+    projects: projects.length > 0 && <><h3>Selected Projects</h3>{projects.map(p => <div key={p.record_id} className="rs-page-entry">
+      <p className="rs-page-title">{p.name}{p.role ? ` | ${p.role}` : ''}</p>
+      <p className="rs-page-meta">{[p.technologies.length ? `Technologies: ${p.technologies.join(', ')}` : '', p.url].filter(Boolean).join(' | ')}</p>
+      <ul>{p.bullets.filter(exportable).map(b => <li key={b.id}>{b.text}</li>)}</ul></div>)}</>,
+    education: education.length > 0 && <><h3>Education</h3>{education.map(e => <div key={e.record_id} className="rs-page-entry">
+      <p className="rs-page-title">{[[e.degree, e.field_of_study].filter(Boolean).join(' in '), e.institution].filter(Boolean).join(' | ')}</p>
+      <p className="rs-page-meta">{[range(e.start_date, e.end_date), e.grade].filter(Boolean).join(' | ')}</p></div>)}</>,
+    certifications: certs.length > 0 && <><h3>Certifications</h3><ul>{certs.map(c => <li key={c.record_id}>{[c.name, c.issuer, month(c.issue_date)].filter(Boolean).join(' | ')}</li>)}</ul></>,
+  }
+  // Same rule as the export: unknown names are ignored; nothing valid → standard order.
+  const custom = (content.section_order ?? []).filter(k => STANDARD_SECTIONS.includes(k))
+  const order = custom.length ? custom : STANDARD_SECTIONS
   return <article className="rs-page">
     <h2>{h.name}</h2>
     <p className="rs-contact">{[h.location, h.email, h.phone, ...h.links].filter(Boolean).join(' | ')}</p>
     {exportable(content.headline) && <p className="rs-headline">{content.headline.text}</p>}
-    {summary.length > 0 && <><h3>Professional Summary</h3><p>{summary.map(c => c.text).join(' ')}</p></>}
-    {skills.length > 0 && <><h3>Technical Skills</h3>{skills.map(g => <p key={g.category}><b>{g.category}:</b> {g.skills.map(s => s.name).join(', ')}</p>)}</>}
-    {experience.length > 0 && <><h3>Professional Experience</h3>{experience.map(e => <div key={e.record_id} className="rs-page-entry">
-      <p className="rs-page-title">{e.title} | {e.company}</p>
-      <p className="rs-page-meta">{[e.location, range(e.start_date, e.end_date, e.is_current), e.employment_type].filter(Boolean).join(' | ')}</p>
-      <ul>{e.bullets.filter(exportable).map(b => <li key={b.id}>{b.text}</li>)}</ul></div>)}</>}
-    {projects.length > 0 && <><h3>Selected Projects</h3>{projects.map(p => <div key={p.record_id} className="rs-page-entry">
-      <p className="rs-page-title">{p.name}{p.role ? ` | ${p.role}` : ''}</p>
-      <p className="rs-page-meta">{[p.technologies.length ? `Technologies: ${p.technologies.join(', ')}` : '', p.url].filter(Boolean).join(' | ')}</p>
-      <ul>{p.bullets.filter(exportable).map(b => <li key={b.id}>{b.text}</li>)}</ul></div>)}</>}
-    {education.length > 0 && <><h3>Education</h3>{education.map(e => <div key={e.record_id} className="rs-page-entry">
-      <p className="rs-page-title">{[[e.degree, e.field_of_study].filter(Boolean).join(' in '), e.institution].filter(Boolean).join(' | ')}</p>
-      <p className="rs-page-meta">{[range(e.start_date, e.end_date), e.grade].filter(Boolean).join(' | ')}</p></div>)}</>}
-    {certs.length > 0 && <><h3>Certifications</h3><ul>{certs.map(c => <li key={c.record_id}>{[c.name, c.issuer, month(c.issue_date)].filter(Boolean).join(' | ')}</li>)}</ul></>}
+    {order.filter(k => k in sections).map(k => <Fragment key={k}>{sections[k]}</Fragment>)}
   </article>
 }

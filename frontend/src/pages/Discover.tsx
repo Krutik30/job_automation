@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { searchJobs, type JobSort, type PostedWithin } from '../api/discovery'
-import { listSearchProfiles, patchJob, sourceName, type Job, type SearchProfile } from '../api/jobs'
+import { listSearchProfiles, patchJob, REGION_LABEL, sourceName, type DiscoveryScope, type Job, type Region, type SearchProfile } from '../api/jobs'
+import DuplicateReview from '../components/DuplicateReview'
+import ScopeSources from '../components/ScopeSources'
+import SemanticSearch from '../components/SemanticSearch'
 import DiscoveryDashboard from '../components/DiscoveryDashboard'
 import DiscoveryStatusBar from '../components/DiscoveryStatusBar'
 import JobCard from '../components/JobCard'
@@ -8,6 +11,7 @@ import JobDetail from '../components/JobDetail'
 import SearchProfiles from '../components/SearchProfiles'
 import { CITY_ALIASES, locationMatches } from '../lib/format'
 import { useMediaQuery } from '../lib/router'
+import HelpLink from '../help/HelpLink'
 
 const PAGE = 200
 const FRESHNESS: Array<[PostedWithin | 0, string]> = [[0, 'Any time'], [1, 'Last 24 hours'], [3, 'Last 3 days'], [7, 'Last 7 days'], [14, 'Last 14 days'], [30, 'Last 30 days']]
@@ -26,8 +30,19 @@ interface Filters {
   source: string
   minFit: number
   hideRejected: boolean
+  region: string
 }
-const EMPTY: Filters = { q: '', location: '', mode: '', years: '', skill: '', salaryLpa: '', employment: '', company: '', source: '', minFit: 0, hideRejected: true }
+const EMPTY: Filters = { q: '', location: '', mode: '', years: '', skill: '', salaryLpa: '', employment: '', company: '', source: '', minFit: 0, hideRejected: true, region: '' }
+const SCOPE_KEY = 'jsos_discover_scope'
+const SCOPES: Array<[DiscoveryScope, string]> = [['india', 'India'], ['global', 'Global'], ['all', 'All jobs']]
+const savedScope = (): DiscoveryScope => {
+  try {
+    const v = localStorage.getItem(SCOPE_KEY)
+    return v === 'global' || v === 'all' || v === 'india' ? v : 'india'
+  } catch {
+    return 'india'
+  }
+}
 
 /** Client-side refinement over the loaded (server-ranked) jobs. Missing
  *  data never excludes a job unless that filter is explicitly set. */
@@ -49,6 +64,7 @@ function applyFilters(jobs: Job[], f: Filters): Job[] {
     if (f.company && !j.company.toLowerCase().includes(f.company.trim().toLowerCase())) return false
     if (f.source && j.source !== f.source) return false
     if (f.minFit > 0 && (j.fit_score == null || j.fit_score < f.minFit)) return false
+    if (f.region && (j.region ?? 'unknown') !== f.region) return false
     return true
   })
 }
@@ -67,12 +83,19 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
   const [selected, setSelected] = useState<Job | null>(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [manageProfiles, setManageProfiles] = useState(false)
+  const [reviewDuplicates, setReviewDuplicates] = useState(false)
+  // India is the default focus; the choice is remembered in this browser.
+  const [scope, setScopeState] = useState<DiscoveryScope>(savedScope)
+  const setScope = (s: DiscoveryScope) => {
+    setScopeState(s)
+    try { localStorage.setItem(SCOPE_KEY, s) } catch { /* storage unavailable */ }
+  }
 
   const load = useCallback(
     async (offset = 0) => {
       if (offset === 0) setLoading(true)
       try {
-        const page = await searchJobs({ sort, postedWithinDays: posted || undefined, searchProfileId: profileId || undefined, limit: PAGE, offset })
+        const page = await searchJobs({ sort, postedWithinDays: posted || undefined, searchProfileId: profileId || undefined, limit: PAGE, offset, scope })
         setJobs((prev) => (offset === 0 ? page : [...prev, ...page.filter((p) => !prev.some((x) => x.id === p.id))]))
         setMore(page.length === PAGE)
         setError('')
@@ -82,7 +105,7 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
         setLoading(false)
       }
     },
-    [sort, posted, profileId],
+    [sort, posted, profileId, scope],
   )
   useEffect(() => {
     void load(0)
@@ -104,6 +127,7 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
   }, [manageProfiles])
 
   const shown = useMemo(() => applyFilters(jobs, filters), [jobs, filters])
+  const duplicatesToReview = useMemo(() => jobs.filter((j) => (j.possible_duplicates ?? 0) > 0).length, [jobs])
   const sources = useMemo(() => [...new Set(jobs.map((j) => j.source ?? 'manual'))].sort(), [jobs])
   const activeFilters = Object.entries(filters).filter(([k, v]) => (k === 'hideRejected' ? !v : Boolean(v))).length + (posted ? 1 : 0)
 
@@ -140,7 +164,7 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
     <div className="filters">
       <section className="filter-group">
         <div className="filter-head">
-          <h3>Search profiles</h3>
+          <h3>Search profiles <HelpLink article="job-discovery" /></h3>
           <button className="btn btn-link" onClick={() => setManageProfiles(true)}>Manage</button>
         </div>
         <ul className="profile-list">
@@ -159,8 +183,12 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
         <h3>Filters</h3>
         <label>Posted<select value={posted} onChange={(e) => setPosted(Number(e.target.value) as PostedWithin | 0)}>{FRESHNESS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
         <label>Location<select value={filters.location} onChange={(e) => set('location', e.target.value)}>
-          <option value="">All of India + remote</option><option value="India">India (incl. unspecified)</option><option value="Remote">Remote</option>
+          <option value="">Any location</option><option value="India">India</option><option value="Remote">Remote</option>
           {Object.keys(CITY_ALIASES).map((c) => <option key={c} value={c}>{c}</option>)}
+        </select></label>
+        <label>Region<select value={filters.region} onChange={(e) => set('region', e.target.value)}>
+          <option value="">Any region in this scope</option>
+          {(Object.keys(REGION_LABEL) as Region[]).map((r) => <option key={r} value={r}>{REGION_LABEL[r]}</option>)}
         </select></label>
         <label>Work mode<select value={filters.mode} onChange={(e) => set('mode', e.target.value)}>
           <option value="">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option>
@@ -207,11 +235,21 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
             </label>
           </div>
         </header>
+        <div className="scope-tabs" role="group" aria-label="Discovery scope">
+          {SCOPES.map(([s, label]) => (
+            <button key={s} type="button" aria-pressed={scope === s} onClick={() => setScope(s)}>{label}</button>
+          ))}
+        </div>
+        <span className="muted small"> {scope === 'india' ? 'Jobs in India, hybrid in India and remote within India.' : scope === 'global' ? 'Global remote and other countries.' : 'Everything, including jobs whose location is unknown.'} <HelpLink article="india-global-discovery" /></span>
+        {duplicatesToReview > 0 && (
+          <button className="btn btn-ghost btn-sm" onClick={() => setReviewDuplicates(true)}>Possible duplicates to review ({duplicatesToReview})</button>
+        )}
         <DiscoveryStatusBar onFinished={refresh} compact />
         <details className="coverage-details">
           <summary>Discovery coverage — methods, sources, queries and quotas</summary>
           <DiscoveryDashboard />
         </details>
+        <SemanticSearch types={['job']} scope={scope} placeholder="Search by meaning, e.g. remote roles involving healthcare technology" />
         <div className="search-box">
           <input type="search" value={filters.q} onChange={(e) => set('q', e.target.value)} placeholder="Search title, company, location…" aria-label="Search jobs" />
         </div>
@@ -246,10 +284,20 @@ export default function Discover({ onOpenResumeStudio }: { onOpenResumeStudio: (
         </div>
       )}
 
+      {reviewDuplicates && (
+        <div className="modal-overlay" onClick={() => setReviewDuplicates(false)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-label="Possible duplicates" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head"><h2>Possible duplicates</h2><button className="icon-btn" aria-label="Close" onClick={() => setReviewDuplicates(false)}>×</button></div>
+            <DuplicateReview onChanged={refresh} />
+          </div>
+        </div>
+      )}
+
       {manageProfiles && (
         <div className="modal-overlay" onClick={() => setManageProfiles(false)}>
           <div className="modal" role="dialog" aria-modal="true" aria-label="Search profiles" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head"><h2>Search profiles</h2><button className="icon-btn" aria-label="Close" onClick={() => setManageProfiles(false)}>×</button></div>
+            <ScopeSources />
             <SearchProfiles
               onJobsChanged={refresh}
               onProfilesChanged={setProfiles}

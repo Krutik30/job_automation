@@ -14,6 +14,8 @@ import Applications from './pages/Applications'
 import CareerProfile from './pages/CareerProfile'
 import Discover from './pages/Discover'
 import Help from './pages/Help'
+import SystemConfiguration from './pages/SystemConfiguration'
+import ResumeLibrary from './pages/ResumeLibrary'
 import Home from './pages/Home'
 import Insights from './pages/Insights'
 import InterviewStudio from './pages/InterviewStudio'
@@ -28,9 +30,11 @@ const NAV: Array<{ route: Route; label: string; icon: string; group: 'search' | 
   { route: 'saved', label: 'Saved jobs', icon: '☆', group: 'search' },
   { route: 'applications', label: 'Applications', icon: '▤', group: 'search' },
   { route: 'resume', label: 'Resume Studio', icon: '✎', group: 'career' },
+  { route: 'library', label: 'Resume Library', icon: '▦', group: 'career' },
   { route: 'interviews', label: 'Interview Studio', icon: '◎', group: 'career' },
   { route: 'profile', label: 'Career profile', icon: '◉', group: 'career' },
   { route: 'insights', label: 'Career insights', icon: '◔', group: 'career' },
+  { route: 'system', label: 'System configuration', icon: '⛭', group: 'system' },
   { route: 'operations', label: 'Operations', icon: '⚙', group: 'system' },
   { route: 'users', label: 'Users', icon: '👥', group: 'system', admin: true },
   { route: 'account', label: 'Account', icon: '☺', group: 'system' },
@@ -117,7 +121,7 @@ function Workspace({ user, onRefresh }: { user: User; onRefresh: () => void }) {
           <strong>{user.display_name || user.email}</strong>
           <span>{user.role === 'admin' ? 'Administrator' : 'Signed in'} · <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.preventDefault(); void signOut() }}>Sign out</button></span>
         </a>
-        <a className="rail-foot backend-chip" href={href('operations')} title="Active backend — open Operations to switch">
+        <a className="rail-foot backend-chip" href={href('system')} title="Active backend — open System configuration to switch">
           <span className="dot dot-ok" aria-hidden="true" /> {ACTIVE_BACKEND.name}
           {BACKENDS.length > 1 && <small> · switch</small>}
         </a>
@@ -143,7 +147,7 @@ function Workspace({ user, onRefresh }: { user: User; onRefresh: () => void }) {
         <header className="mobile-top">
           <a className="rail-brand" href={href('home')}><span className="brand-mark" aria-hidden="true">J</span></a>
           <strong>{NAV.find((n) => n.route === route)?.label}</strong>
-          <a className="backend-chip small" href={href('operations')} title="Active backend">{ACTIVE_BACKEND.name}</a>
+          <a className="backend-chip small" href={href('system')} title="Active backend">{ACTIVE_BACKEND.name}</a>
           <button className="icon-btn" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button>
         </header>
         {!online && (
@@ -165,6 +169,8 @@ function Workspace({ user, onRefresh }: { user: User; onRefresh: () => void }) {
           {route === 'profile' && <CareerProfile />}
           {route === 'insights' && <Insights />}
           {route === 'operations' && <Operations user={user} />}
+          {route === 'system' && <SystemConfiguration user={user} />}
+          {route === 'library' && <ResumeLibrary onOpenResumeStudio={openResumeFor} />}
           {route === 'account' && <Account user={user} onRefresh={onRefresh} />}
           {route === 'help' && <Help isAdmin={user.role === 'admin'} />}
           {route === 'users' && (user.role === 'admin' ? <AdminUsers me={user} /> : <p className="muted">Only administrators can manage users.</p>)}

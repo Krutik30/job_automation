@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
 import {
   createSearchProfile, deleteSearchProfile, duplicateSearchProfile, getCareerDefaults, getSearchRun, listSearchProfiles,
   listSearchRuns, runSearchProfile, sourceName, updateSearchProfile,
-  type CareerDefaults, type EmploymentType, type ProfileSkill, type SearchProfile, type SearchProfileInput, type SearchRun,
+  type CareerDefaults, type DiscoveryScope, type EmploymentType, type ProfileSkill, type SearchProfile, type SearchProfileInput, type SearchRun,
   type SkillClassification,
 } from '../api/jobs'
 import './SearchProfiles.css'
@@ -36,6 +36,7 @@ function emptyInput(): SearchProfileInput {
     experience_mode: 'any', min_experience_years: null, max_experience_years: null, salary_min: null, salary_currency: 'INR',
     preferred_companies: [], excluded_companies: [], enabled_sources: [...FEEDS], max_results_per_source: 50,
     max_age_days: 30, auto_analyze: true, schedule_enabled: false, schedule_interval_hours: 12,
+    discovery_scope: 'india',
   }
 }
 
@@ -49,6 +50,7 @@ function toInput(p: SearchProfile): SearchProfileInput {
     salary_min: p.salary_min ?? null, salary_currency: p.salary_currency ?? 'INR', preferred_companies: p.preferred_companies,
     excluded_companies: p.excluded_companies, enabled_sources: p.enabled_sources, max_results_per_source: p.max_results_per_source,
     max_age_days: p.max_age_days, auto_analyze: p.auto_analyze, schedule_enabled: p.schedule_enabled, schedule_interval_hours: p.schedule_interval_hours,
+    discovery_scope: p.discovery_scope ?? 'all',
   }
 }
 
@@ -197,6 +199,17 @@ function ProfileForm({ initial, editing, busy, onSave, onCancel }: {
       <ListField label="Excluded companies" values={f.excluded_companies} onChange={v => set('excluded_companies', v)} />
     </fieldset>
 
+    <fieldset><legend>Discovery scope</legend>
+      <label className="sp-field">Where to look
+        <select value={f.discovery_scope ?? 'india'} onChange={e => set('discovery_scope', e.target.value as DiscoveryScope)}>
+          <option value="india">India — Indian employers, ATS boards, India-focused queries, remote within India</option>
+          <option value="global">Global — international remote boards and other countries</option>
+          <option value="all">All jobs — both</option>
+        </select>
+      </label>
+      <p className="muted small">A remote job is only treated as India when the posting says so. Jobs without a location are kept and shown under All jobs.</p>
+    </fieldset>
+
     <fieldset><legend>Sources, freshness and analysis</legend>
       <div className="sp-checks">{FEEDS.map(s => <label key={s} className="sp-check">
         <input type="checkbox" checked={f.enabled_sources.includes(s)} onChange={() => set('enabled_sources', toggle(f.enabled_sources, s))} /> {sourceName(s)}</label>)}</div>
@@ -334,6 +347,7 @@ export default function SearchProfiles({ onJobsChanged, onProfilesChanged, onSho
         </div>
         <p className="sp-meta">
           {runLabel(p.last_run_status)}{p.last_run_at ? ` · ${when(p.last_run_at)}` : ''} · {p.matched_jobs} matched job{p.matched_jobs === 1 ? '' : 's'}
+          {` · ${p.discovery_scope === 'global' ? 'Global' : p.discovery_scope === 'all' ? 'All jobs' : 'India'}`}
           {p.schedule_enabled ? ` · every ${p.schedule_interval_hours} h${p.enabled ? `, next ${when(p.next_run_at)}` : ' (paused)'}` : ' · not scheduled'}
         </p>
       </div>

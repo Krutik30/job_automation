@@ -390,6 +390,99 @@ listed in §15.
 - **Docs** are in topic folders; see [README.md](README.md) and
   [decisions/](decisions/README.md). Migration `202612200001` (not run).
 
+## 9d. Career Library Phase 1 (`library.rs`, `api/library.rs`)
+
+Contributions (pieces of employment/projects), user tracks (+ primary/secondary
+items), categorised tags, evidence links and contribution variants; migration
+`202612210001`. All references are (`asset_type`, `asset_id`) with API
+ownership checks (`library::owns`) and delete-cleanup triggers. Triggers keep
+`work_experiences.achievements` ⇄ contributions in step (array edits archive,
+never delete); Resume Studio still reads `achievements`. Career `PUT` routes
+are partial updates. Import replace is append-only for list fields and marks
+new contributions `source = import`. Variants: AI drafts never auto-approved;
+numbers not in the original block approval. UI: `components/CareerLibrary.tsx`,
+`LibraryTools.tsx` on Career Profile. Design: [architecture/CAREER_LIBRARY.md](architecture/CAREER_LIBRARY.md).
+
+## 9e. Career Intelligence & Dynamic Resume Composition (Phase 2, `composition/`)
+
+Migration `202612220001`: Phase 1 fixes (in-place rewording keeps the
+contribution, reverse sync locks the employment row, variant reset trigger,
+ownership triggers `career_asset_owner`, composite `(id, user_id)` keys NOT
+VALID, contribution integrity) + `resume_blueprints(_items)`,
+`job_resume_selections(_items)`, `resume_versions.selection_*`.
+`composition/matching.rs`: deterministic engine — requirements from
+`JdProfile` with support strong (records/evidence) / partial (skill list or
+tag) / missing (incl. learning skills); explainable relevance points; default
+selection by limits. `composition/selection.rs`: analyse (JD analysis stored
+and reused; AI via gateway purpose `resume`), save (revision check,
+`user_override`), restore, resolve → `Composition`. `Composition::plan` →
+composed `MasterProfile`; `generate::generate_composed` /
+`regenerate_composed` use it; `store::start_generation` resolves the
+selection in the background task and stores `selection_snapshot`.
+`ResumeContent.section_order` drives export. `readiness.rs`: Resume
+Readiness (separate from Job Fit). API `api/composition.rs`
+(`/blueprints`, `/jobs/{id}/selection[/analyze|/restore]`). UI:
+`CareerSelection.tsx` (in Resume Studio), `ResumeBlueprints.tsx` (Career
+Profile), `api/composition.ts`. Imported project outcomes → project
+contributions. Design: [architecture/CAREER_INTELLIGENCE.md](architecture/CAREER_INTELLIGENCE.md).
+Final review (migration `202612230001`): ownership triggers skip unchanged
+references (delete fix), immutable `selection_snapshot` trigger,
+`career_contributions.source_text`; composed profile keeps only linked
+evidence and `total_years_override`; tag-only = missing; learning skills
+blocked; analysis upsert checks revision; `resume_text` follows
+`section_order`.
+
+## 9f. Help Centre and deployment configuration (Dec 2026)
+
+`config/deployment.rs`: `DEPLOYMENT_PROFILE` (defaults only) and the
+environment-only `AI_EXECUTION_ENABLED` hard switch, checked in
+`ollama::config`, `gateway::execute_once`/`online_configured`,
+`ai::dispatch_with_policy` and `ollama::status`. Pool size
+`DATABASE_MAX_CONNECTIONS`; feed concurrency
+`DISCOVERY_MAX_CONCURRENT_SOURCES` (semaphore in `search::fetch_sources`).
+`GET /system/diagnostics` (AdminUser; `{value, source:"measured"}`).
+Frontend: `pages/SystemConfiguration.tsx` (`#/system`), Help Centre in
+`src/help/` (articles as data, `help.test.ts` via `npm test`), `HelpLink`
+on screens, Markdown `help:` links. Never claim laptop Ollama works with a
+cloud backend except as a compute node. Docs:
+[architecture/CONFIGURATION_ARCHITECTURE.md](architecture/CONFIGURATION_ARCHITECTURE.md),
+[deployment/CLOUD_LIGHTWEIGHT.md](deployment/CLOUD_LIGHTWEIGHT.md).
+
+## 9g. Resume Store, India / Global discovery, Discovery Intelligence (Dec 2026)
+
+Resume Store: `resume/library.rs` (`ensure` = saved artifact for current
+content or render+store once; `read` verifies SHA-256, never re-renders;
+`snapshot` on approve/submit; `list`/`detail`; `integrity`),
+`api/resume_library.rs`, `export::to_html` + `RENDERER_VERSION`,
+`storage::put` + `storage/object.rs` (SigV4, private bucket). Tables:
+`resume_artifacts` (immutable, RESTRICT), `applications.submitted_resume_version_id`.
+Discovery: `jobs/scope.rs` (india/global/all; `allowed`, `region_allowed`,
+per-user `discovery_scope_settings`), `jobs/region.rs` (classify; remote ≠
+India; unknown ≠ India), `jobs/synonyms.rs` (title matching only),
+`dedup::probable` + `search::record_duplicate_candidate`,
+`jobs/duplicates.rs` (confirm/dismiss/reopen; `jobs.duplicate_of`),
+`jobs/discovery_metrics.rs` (`metrics_version`; never estimate older runs).
+Brave: `BRAVE_SEARCH_ENABLED` + daily/monthly/per-run caps, SearXNG first.
+No browser automation (Playwright deferred to an isolated worker). Docs:
+architecture/RESUME_STORE.md, discovery/INDIA_AND_GLOBAL.md,
+DISCOVERY_ENGINE.md, DEDUPLICATION.md, RANKING.md, DISCOVERY_INTELLIGENCE.md.
+
+## 9h. Intelligence modes, matching v3, vectors (Dec 2026)
+
+`ai/policy.rs`: `INTELLIGENCE_MODE` rules_only/hybrid/ai_enhanced
+(`AI_EXECUTION_ENABLED=false` → rules_only; `ollama::config()` None in
+rules_only); `jd_uncertainty` dimensions gate AI in
+`jobs::intelligence::analyze_and_store` and `resume::jd::analyze`; story AI only
+in ai_enhanced. Fit: `evidence_class`, `evidence_coverage`, `uncertainty`.
+`vectors/`: embeddings (`EMBEDDING_*`, Ollama only, default disabled,
+independent of AI), `vector_entries` REAL[] + SQL dot product (pgvector
+optional), `index_batch` (hash/model/version), `suggest_evidence`,
+`suggest_job_duplicates` (same employer), `search_api` (word fallback).
+Discovery: `jobs.india_eligible`, region rules v2, requisition dedup,
+metrics v2 JSONB. Resume Store: manifest, `migrate_storage`, object upload
+verify + retry, submission guard trigger. Docs: ai/AI_USAGE_INVENTORY.md,
+ai/INTELLIGENCE_EXECUTION.md, ai/VECTOR_INTELLIGENCE.md.
+
 ## 13. Known bugs and limits (from code review; not runtime-verified)
 
 | ID | Issue | Where |

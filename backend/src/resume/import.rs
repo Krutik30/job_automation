@@ -805,7 +805,9 @@ pub async fn apply_one(
             .iter()
             .map(|c| {
                 if ARRAY_COLUMNS.contains(c) {
-                    format!("{c} = CASE WHEN cardinality(r.{c}) > 0 THEN r.{c} ELSE t.{c} END")
+                    // Append only: existing lines (and the Career Library
+                    // contributions, tags and variants behind them) are kept.
+                    format!("{c} = t.{c} || ARRAY(SELECT x FROM unnest(r.{c}) AS x WHERE NOT (x = ANY (t.{c})))")
                 } else {
                     format!("{c} = COALESCE(r.{c}, t.{c})")
                 }

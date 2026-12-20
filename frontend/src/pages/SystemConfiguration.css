@@ -1,0 +1,19 @@
+.system-config .sys-section { margin: 28px 0; }
+.system-config .sys-section h2 { font-size: 20px; margin: 0 0 10px; scroll-margin-top: 16px; }
+.sys-jump { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.sys-jump a { padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 13px; text-decoration: none; color: var(--text-2); background: var(--surface); }
+.sys-jump a:hover { background: var(--brand-2); color: var(--brand); }
+.sys-badge { display: inline-block; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); color: var(--muted); vertical-align: middle; }
+.sys-badge.sys-measured { background: var(--ok-bg); color: var(--ok); }
+.sys-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.sys-ai-list { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 10px; }
+.sys-ai-list li { display: flex; gap: 10px; align-items: flex-start; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; }
+.sys-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--border); }
+.sys-dot.sys-on { background: var(--ok); }
+.sys-dot.sys-waiting { background: #d9a420; }
+.sys-profiles tr.is-active { background: var(--brand-2); }
+.system-config .review-card + .review-card, .system-config .review-card { margin-bottom: 12px; }
+@media (max-width: 860px) {
+  .sys-grid { grid-template-columns: 1fr; }
+  .system-config .info-list div { grid-template-columns: 1fr; gap: 2px; }
+}

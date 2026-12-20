@@ -43,82 +43,94 @@ pub fn blocks(content: &ResumeContent) -> Vec<Block> {
         out.push(Block::Headline(content.headline.text.clone()));
     }
 
-    let summary: Vec<&str> = content
-        .summary
-        .iter()
-        .filter(|c| c.is_exportable())
-        .map(|c| c.text.trim())
-        .collect();
-    if !summary.is_empty() {
-        out.push(Block::Heading("Professional Summary".into()));
-        out.push(Block::Paragraph(summary.join(" ")));
-    }
-
-    let groups: Vec<String> = content
-        .skills
-        .iter()
-        .filter_map(|g| {
-            let names: Vec<&str> = g.skills.iter().filter(|s| s.included).map(|s| s.name.as_str()).collect();
-            (!names.is_empty()).then(|| format!("{}: {}", g.category, names.join(", ")))
-        })
-        .collect();
-    if !groups.is_empty() {
-        out.push(Block::Heading("Technical Skills".into()));
-        out.extend(groups.into_iter().map(Block::Paragraph));
-    }
-
-    let experience: Vec<_> = content.experience.iter().filter(|e| e.included).collect();
-    if !experience.is_empty() {
-        out.push(Block::Heading("Professional Experience".into()));
-        for e in experience {
-            out.push(Block::EntryTitle(format!("{} | {}", e.title, e.company)));
-            let dates = date_range(e.start_date, e.end_date, e.is_current);
-            let meta = join_non_empty(&[e.location.clone(), Some(dates), e.employment_type.clone()], " | ");
-            if !meta.is_empty() {
-                out.push(Block::EntryMeta(meta));
+    for section in content.sections() {
+        match section {
+            "summary" => {
+                let summary: Vec<&str> = content
+                    .summary
+                    .iter()
+                    .filter(|c| c.is_exportable())
+                    .map(|c| c.text.trim())
+                    .collect();
+                if !summary.is_empty() {
+                    out.push(Block::Heading("Professional Summary".into()));
+                    out.push(Block::Paragraph(summary.join(" ")));
+                }
             }
-            out.extend(e.bullets.iter().filter(|c| c.is_exportable()).map(|c| Block::Bullet(c.text.clone())));
-        }
-    }
-
-    let projects: Vec<_> = content.projects.iter().filter(|p| p.included).collect();
-    if !projects.is_empty() {
-        out.push(Block::Heading("Selected Projects".into()));
-        for p in projects {
-            out.push(Block::EntryTitle(join_non_empty(&[Some(p.name.clone()), p.role.clone()], " | ")));
-            let tech = (!p.technologies.is_empty()).then(|| format!("Technologies: {}", p.technologies.join(", ")));
-            let meta = join_non_empty(&[tech, p.url.clone()], " | ");
-            if !meta.is_empty() {
-                out.push(Block::EntryMeta(meta));
+            "skills" => {
+                let groups: Vec<String> = content
+                    .skills
+                    .iter()
+                    .filter_map(|g| {
+                        let names: Vec<&str> = g.skills.iter().filter(|s| s.included).map(|s| s.name.as_str()).collect();
+                        (!names.is_empty()).then(|| format!("{}: {}", g.category, names.join(", ")))
+                    })
+                    .collect();
+                if !groups.is_empty() {
+                    out.push(Block::Heading("Technical Skills".into()));
+                    out.extend(groups.into_iter().map(Block::Paragraph));
+                }
             }
-            out.extend(p.bullets.iter().filter(|c| c.is_exportable()).map(|c| Block::Bullet(c.text.clone())));
-        }
-    }
-
-    let education: Vec<_> = content.education.iter().filter(|e| e.included).collect();
-    if !education.is_empty() {
-        out.push(Block::Heading("Education".into()));
-        for e in education {
-            let degree = match (&e.degree, &e.field_of_study) {
-                (Some(d), Some(f)) => Some(format!("{d} in {f}")),
-                (Some(d), None) => Some(d.clone()),
-                (None, Some(f)) => Some(f.clone()),
-                (None, None) => None,
-            };
-            out.push(Block::EntryTitle(join_non_empty(&[degree, Some(e.institution.clone())], " | ")));
-            let meta = join_non_empty(&[Some(date_range(e.start_date, e.end_date, false)), e.grade.clone()], " | ");
-            if !meta.is_empty() {
-                out.push(Block::EntryMeta(meta));
+            "experience" => {
+                let experience: Vec<_> = content.experience.iter().filter(|e| e.included).collect();
+                if !experience.is_empty() {
+                    out.push(Block::Heading("Professional Experience".into()));
+                    for e in experience {
+                        out.push(Block::EntryTitle(format!("{} | {}", e.title, e.company)));
+                        let dates = date_range(e.start_date, e.end_date, e.is_current);
+                        let meta = join_non_empty(&[e.location.clone(), Some(dates), e.employment_type.clone()], " | ");
+                        if !meta.is_empty() {
+                            out.push(Block::EntryMeta(meta));
+                        }
+                        out.extend(e.bullets.iter().filter(|c| c.is_exportable()).map(|c| Block::Bullet(c.text.clone())));
+                    }
+                }
             }
-        }
-    }
-
-    let certs: Vec<_> = content.certifications.iter().filter(|c| c.included).collect();
-    if !certs.is_empty() {
-        out.push(Block::Heading("Certifications".into()));
-        for c in certs {
-            let text = join_non_empty(&[Some(c.name.clone()), c.issuer.clone(), format_month(c.issue_date)], " | ");
-            out.push(Block::Bullet(text));
+            "projects" => {
+                let projects: Vec<_> = content.projects.iter().filter(|p| p.included).collect();
+                if !projects.is_empty() {
+                    out.push(Block::Heading("Selected Projects".into()));
+                    for p in projects {
+                        out.push(Block::EntryTitle(join_non_empty(&[Some(p.name.clone()), p.role.clone()], " | ")));
+                        let tech = (!p.technologies.is_empty()).then(|| format!("Technologies: {}", p.technologies.join(", ")));
+                        let meta = join_non_empty(&[tech, p.url.clone()], " | ");
+                        if !meta.is_empty() {
+                            out.push(Block::EntryMeta(meta));
+                        }
+                        out.extend(p.bullets.iter().filter(|c| c.is_exportable()).map(|c| Block::Bullet(c.text.clone())));
+                    }
+                }
+            }
+            "education" => {
+                let education: Vec<_> = content.education.iter().filter(|e| e.included).collect();
+                if !education.is_empty() {
+                    out.push(Block::Heading("Education".into()));
+                    for e in education {
+                        let degree = match (&e.degree, &e.field_of_study) {
+                            (Some(d), Some(f)) => Some(format!("{d} in {f}")),
+                            (Some(d), None) => Some(d.clone()),
+                            (None, Some(f)) => Some(f.clone()),
+                            (None, None) => None,
+                        };
+                        out.push(Block::EntryTitle(join_non_empty(&[degree, Some(e.institution.clone())], " | ")));
+                        let meta = join_non_empty(&[Some(date_range(e.start_date, e.end_date, false)), e.grade.clone()], " | ");
+                        if !meta.is_empty() {
+                            out.push(Block::EntryMeta(meta));
+                        }
+                    }
+                }
+            }
+            "certifications" => {
+                let certs: Vec<_> = content.certifications.iter().filter(|c| c.included).collect();
+                if !certs.is_empty() {
+                    out.push(Block::Heading("Certifications".into()));
+                    for c in certs {
+                        let text = join_non_empty(&[Some(c.name.clone()), c.issuer.clone(), format_month(c.issue_date)], " | ");
+                        out.push(Block::Bullet(text));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -138,6 +150,72 @@ pub fn to_text(content: &ResumeContent) -> String {
         }
     }
     out
+}
+
+/// Version of the renderers below. Bump it whenever the bytes produced for
+/// the same content change (layout, fonts, HTML markup). Stored with every
+/// saved artifact (Resume Store), so an old artifact is never confused with
+/// a new rendering of the same content.
+pub const RENDERER_VERSION: i32 = 1;
+/// The single built-in template (ATS-friendly, one column).
+pub const TEMPLATE_ID: &str = "ats-classic";
+pub const TEMPLATE_VERSION: i32 = 1;
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Self-contained HTML rendering (no scripts, no external resources), the
+/// same blocks as every other format. Saved as the `html` artifact and
+/// shown in the Resume Library preview inside a sandboxed frame.
+pub fn to_html(content: &ResumeContent) -> String {
+    let mut body = String::new();
+    let mut in_list = false;
+    for block in blocks(content) {
+        let is_bullet = matches!(block, Block::Bullet(_));
+        if in_list && !is_bullet {
+            body.push_str("</ul>\n");
+            in_list = false;
+        }
+        match block {
+            Block::Name(s) => body.push_str(&format!("<h1>{}</h1>\n", html_escape(&s))),
+            Block::Contact(s) => body.push_str(&format!("<p class=\"contact\">{}</p>\n", html_escape(&s))),
+            Block::Headline(s) => body.push_str(&format!("<p class=\"headline\">{}</p>\n", html_escape(&s))),
+            Block::Heading(s) => body.push_str(&format!("<h2>{}</h2>\n", html_escape(&s))),
+            Block::EntryTitle(s) => body.push_str(&format!("<h3>{}</h3>\n", html_escape(&s))),
+            Block::EntryMeta(s) => body.push_str(&format!("<p class=\"meta\">{}</p>\n", html_escape(&s))),
+            Block::Paragraph(s) => body.push_str(&format!("<p>{}</p>\n", html_escape(&s))),
+            Block::Bullet(s) => {
+                if !in_list {
+                    body.push_str("<ul>\n");
+                    in_list = true;
+                }
+                body.push_str(&format!("<li>{}</li>\n", html_escape(&s)));
+            }
+        }
+    }
+    if in_list {
+        body.push_str("</ul>\n");
+    }
+    let title = html_escape(&content.header.name);
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>\n\
+         <style>body{{font-family:Arial,Helvetica,sans-serif;max-width:780px;margin:24px auto;padding:0 16px;color:#111;line-height:1.45}}\
+         h1{{font-size:24px;margin:0}}h2{{font-size:15px;text-transform:uppercase;border-bottom:1px solid #999;margin:18px 0 6px}}\
+         h3{{font-size:14px;margin:10px 0 2px}}.contact,.meta{{color:#444;font-size:13px;margin:2px 0}}ul{{margin:4px 0 8px 18px;padding:0}}</style>\n\
+         </head><body>\n{body}</body></html>\n"
+    )
 }
 
 /// Safe ASCII file name: "Asha_Rao_Resume_Backend_Engineer.docx".
@@ -562,6 +640,17 @@ mod tests {
         );
         assert!(b.contains(&Block::EntryTitle("Senior Software Engineer | PayCo".into())));
         assert!(b.iter().any(|b| matches!(b, Block::EntryMeta(m) if m.contains("Apr 2021 – Present"))));
+    }
+
+    #[test]
+    fn custom_section_order_is_respected_and_omitted_sections_are_not_rendered() {
+        let mut c = content();
+        c.section_order = vec!["experience".into(), "skills".into(), "education".into()];
+        let headings: Vec<String> = blocks(&c)
+            .into_iter()
+            .filter_map(|b| if let Block::Heading(h) = b { Some(h) } else { None })
+            .collect();
+        assert_eq!(headings, vec!["Professional Experience", "Technical Skills", "Education"]);
     }
 
     #[test]

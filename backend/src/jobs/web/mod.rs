@@ -96,7 +96,7 @@ pub fn layer_status() -> Vec<(&'static str, bool, String)> {
             if !master {
                 "Web discovery is off (WEB_DISCOVERY_ENABLED)".into()
             } else if providers.is_empty() {
-                "No search provider configured (BRAVE_SEARCH_API_KEY or SEARXNG_URL)".into()
+                "No search provider configured (SEARXNG_URL, or BRAVE_SEARCH_ENABLED with BRAVE_SEARCH_API_KEY)".into()
             } else {
                 format!("Providers: {}", providers.join(", "))
             },
@@ -123,7 +123,12 @@ fn done(source: &str, fetch: BoardFetch, requests: u32, stats: Stats, started: I
 pub async fn discover(pool: &PgPool, ctx: &SourceContext, user: Uuid, prefs: &SearchPreferences, skills: &[String]) -> Vec<FetchedSource> {
     let mut out = Vec::new();
     let status = layer_status();
-    let active = |id: &str| status.iter().any(|(l, on, _)| *l == id && *on);
+    // A layer runs when it is on AND the run's scope / the user's source
+    // choices for that scope allow it.
+    let scope = crate::jobs::scope::of(&prefs.scope);
+    let active = |id: &str| {
+        status.iter().any(|(l, on, _)| *l == id && *on) && crate::jobs::scope::allowed(scope, id, &prefs.scope_sources)
+    };
     let mut boards_first: Vec<(String, String)> = Vec::new();
 
     if active(WEB_SEARCH) && !prefs.keywords.is_empty() {
@@ -180,6 +185,11 @@ async fn web_search(pool: &PgPool, prefs: &SearchPreferences, skills: &[String])
     stats.providers = providers.iter().map(|p| p.to_string()).collect();
     let max_queries = provider::max_queries_per_run();
     let pages = provider::pages_per_query();
+    // Cost protection: Brave requests of this run, and consecutive
+    // failures per provider (2 in a row → fall back to the next provider).
+    let mut brave_used: u32 = 0;
+    let brave_cap = provider::brave_per_run_limit();
+    let mut failures: u32 = 0;
 
     'queries: for query in provider::queries(prefs, skills).into_iter().take(max_queries) {
         for page in 0..pages {
@@ -189,9 +199,18 @@ async fn web_search(pool: &PgPool, prefs: &SearchPreferences, skills: &[String])
                 stats.quota_exhausted = true;
                 break 'queries;
             };
+            if p == provider::BRAVE && brave_used >= brave_cap {
+                stats.errors.push(format!("Brave Search per-run limit ({brave_cap}) reached"));
+                providers.remove(0);
+                continue;
+            }
+            if p == provider::BRAVE {
+                brave_used += 1;
+            }
             stats.queries += 1;
             match provider::search(pool, p, &query, page, prefs).await {
                 Ok(hits) => {
+                    failures = 0;
                     stats.search_results += hits.len() as u32;
                     let last_page = hits.len() < 10;
                     for hit in hits {
@@ -237,6 +256,13 @@ async fn web_search(pool: &PgPool, prefs: &SearchPreferences, skills: &[String])
                 }
                 Err(provider::SearchError::Failed(e)) => {
                     stats.errors.push(e);
+                    failures += 1;
+                    if failures >= 2 {
+                        // Fall back to the next configured provider (if any)
+                        // for the remaining queries.
+                        providers.remove(0);
+                        failures = 0;
+                    }
                     break;
                 }
             }

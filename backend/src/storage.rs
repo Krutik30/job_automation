@@ -11,9 +11,11 @@
 //!   volume on the Oracle backend (never a container's writable layer and
 //!   never a compute node). Back it up with the database.
 //!
-//! Object storage (OCI Object Storage through its S3-compatible API) can be
-//! added as a third backend behind the same functions; see
-//! docs/architecture/FILE_STORAGE.md.
+//! - `FILE_STORAGE=object`: a private bucket through the S3-compatible API
+//!   (OCI Object Storage; [`object`]). Recommended for production artifacts
+//!   on a small VM (keeps the database and its backups small).
+//!
+//! See docs/architecture/FILE_STORAGE.md and docs/architecture/RESUME_STORE.md.
 //!
 //! Keys are generated here (`users/<user>/<area>/<uuid>.<ext>`), never taken
 //! from a file name, so a client cannot choose or traverse a path.
@@ -22,10 +24,13 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+pub mod object;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Backend {
     Database,
     Filesystem(PathBuf),
+    Object(object::ObjectConfig),
 }
 
 impl Backend {
@@ -33,6 +38,7 @@ impl Backend {
         match self {
             Backend::Database => "database",
             Backend::Filesystem(_) => "filesystem",
+            Backend::Object(_) => "object",
         }
     }
 }
@@ -69,14 +75,15 @@ pub fn backend() -> Result<Backend, StorageError> {
             }
             Ok(Backend::Filesystem(path))
         }
-        other => Err(StorageError::Config(format!("unknown FILE_STORAGE '{other}' (database | filesystem)"))),
+        "object" => Ok(Backend::Object(object::ObjectConfig::from_settings()?)),
+        other => Err(StorageError::Config(format!("unknown FILE_STORAGE '{other}' (database | filesystem | object)"))),
     }
 }
 
 /// Lowercase extension from an allow-list, else "bin".
 pub fn safe_extension(file_name: &str) -> &'static str {
     let lower = file_name.to_ascii_lowercase();
-    for ext in ["pdf", "docx", "txt"] {
+    for ext in ["pdf", "docx", "txt", "html"] {
         if lower.ends_with(&format!(".{ext}")) {
             return ext;
         }
@@ -176,13 +183,58 @@ pub async fn load(backend_name: &str, key: Option<&str>, inline: Option<Vec<u8>>
             };
             read(&dir, key.ok_or(StorageError::NotFound)?).await
         }
+        "object" => {
+            let Backend::Object(cfg) = backend()? else {
+                return Err(StorageError::Config("this file is in object storage but FILE_STORAGE is not object".into()));
+            };
+            object::get(&cfg, key.ok_or(StorageError::NotFound)?).await
+        }
         _ => inline.ok_or(StorageError::NotFound),
+    }
+}
+
+/// Where new bytes went: the row stores `backend` and `key` (and `inline`
+/// in its BYTEA column for the database backend).
+#[derive(Debug)]
+pub struct Stored {
+    pub backend: &'static str,
+    pub key: Option<String>,
+    pub inline: Option<Vec<u8>>,
+}
+
+/// Store new bytes for `user` with the configured backend under a fresh,
+/// generated key (`users/<user>/<area>/<uuid>.<ext>`). Nothing is ever
+/// overwritten: every call creates a new object.
+pub async fn put(user: Uuid, area: &'static str, file_name: &str, bytes: Vec<u8>) -> Result<Stored, StorageError> {
+    match backend()? {
+        Backend::Database => Ok(Stored { backend: "database", key: None, inline: Some(bytes) }),
+        Backend::Filesystem(dir) => {
+            let key = new_key(user, area, file_name);
+            write(&dir, &key, &bytes).await?;
+            Ok(Stored { backend: "filesystem", key: Some(key), inline: None })
+        }
+        Backend::Object(cfg) => {
+            let key = new_key(user, area, file_name);
+            object::put(&cfg, &key, &bytes).await?;
+            Ok(Stored { backend: "object", key: Some(key), inline: None })
+        }
     }
 }
 
 /// Delete the bytes of a row (after the row was deleted or cleared).
 /// Database-stored bytes go with the row, so there is nothing to do.
 pub async fn discard(backend_name: &str, key: Option<&str>) {
+    if backend_name == "object" {
+        match (backend(), key) {
+            (Ok(Backend::Object(cfg)), Some(key)) => {
+                if let Err(error) = object::delete(&cfg, key).await {
+                    tracing::warn!(%error, "A stored object could not be removed; it is orphaned and can be deleted manually");
+                }
+            }
+            _ => tracing::warn!("A stored object could not be removed: object storage is not configured; remove it manually"),
+        }
+        return;
+    }
     if backend_name != "filesystem" {
         return;
     }

@@ -286,6 +286,10 @@ pub async fn update_preferences(
 /// `GET /api/v1/ai/status` — Ollama reachability and configured model.
 pub async fn ai_status() -> Json<ollama::OllamaStatus> {
     let config = ollama::config();
+    if !crate::config::deployment::ai_execution_enabled() || crate::ai::policy::mode() == crate::ai::policy::Mode::RulesOnly {
+        // ollama::status returns at once without contacting anything.
+        return Json(ollama::status(None).await);
+    }
     if crate::ai::workers_mode() {
         // Workers mode: the backend itself may have no Ollama; report
         // whether an eligible worker is online instead.

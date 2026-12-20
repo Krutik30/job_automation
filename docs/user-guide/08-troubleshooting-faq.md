@@ -14,6 +14,7 @@
 | A record from the import is *Already in your profile* | It is not duplicated. Tick **Replace the existing record** only to overwrite it. |
 | Resume cannot be approved | Some claims need your confirmation or are unsupported. Answer or remove them. |
 | Online AI is never used | External AI consent is off, the provider is not allowed in Account, your monthly limit is reached, or the administrator has not enabled it. |
+| *AI is switched off on this server* | This server runs without AI. Use the basic or manual option shown; everything else works. See **System configuration**. |
 | Download does nothing on a phone | Allow downloads for this site, or open the export in a new tab. |
 | *Request failed (429)* | Too many requests in a short time; wait a minute. |
 

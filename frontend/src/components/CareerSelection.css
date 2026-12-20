@@ -1,0 +1,57 @@
+.cs { display: flex; flex-direction: column; gap: 12px; }
+.cs-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.cs-summary > div { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.cs-kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.cs-summary small { color: var(--muted); }
+.cs-toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; }
+.cs-toolbar label { display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); }
+.cs-toolbar select, .cs-row select, .cs-option input[type='text'], .cs-num input {
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; font: inherit; font-size: 14px; min-height: 32px; background: var(--surface); color: var(--text);
+}
+.cs-grid { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: 14px; align-items: start; }
+.cs-requirements, .cs-evidence { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); padding: 12px; min-width: 0; }
+.cs-requirements { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
+.cs h4 { margin: 0 0 8px; font-size: 15px; }
+.cs-req-group h5 { margin: 10px 0 4px; }
+.cs-req-group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.cs-req-group small { color: var(--muted); }
+.cs-shown { font-weight: 650; }
+.cs-hint { color: var(--muted); font-size: 13px; margin: 2px 0; }
+.cs-section { margin-top: 12px; }
+.cs-record { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin-bottom: 8px; }
+.cs-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.cs-line { display: inline-flex; gap: 8px; align-items: flex-start; flex: 1; min-width: 220px; cursor: pointer; }
+.cs-line input { margin-top: 3px; }
+.cs-text { overflow-wrap: anywhere; }
+.cs-lines { margin: 6px 0 0 8px; padding-left: 16px; display: flex; flex-direction: column; gap: 8px; border-left: 2px solid var(--brand-2); }
+.cs-lines > li { list-style: none; }
+.cs-off { opacity: .6; }
+.cs-meta { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.cs-order { display: inline-flex; gap: 2px; }
+.cs-order button { border: 1px solid var(--border); background: var(--surface-2); border-radius: 6px; width: 28px; height: 28px; cursor: pointer; }
+.cs-order button:disabled { opacity: .4; cursor: default; }
+.cs-why { background: var(--surface-2); border-radius: var(--radius-sm); padding: 6px 10px; flex-basis: 100%; font-size: 13px; }
+.cs-why ul { margin: 0; padding-left: 18px; }
+.cs-why p { margin: 4px 0 0; }
+.cs-option { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; margin: 4px 0; flex-wrap: wrap; }
+.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-chip { display: inline-flex; gap: 4px; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font-size: 13px; cursor: pointer; background: var(--surface); }
+.cs-chip.on { border-color: var(--brand); background: var(--brand-2); }
+.cs-list { display: flex; flex-direction: column; gap: 4px; }
+.cs-match { color: var(--brand); }
+.cs-settings { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 8px; }
+.cs-settings summary { cursor: pointer; font-weight: 650; }
+.cs-sections { padding-left: 20px; }
+.cs-sections li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; }
+.cs-nums { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 8px 0; }
+.cs-num { display: flex; flex-direction: column; font-size: 13px; gap: 2px; }
+.cs-num input { width: 80px; }
+@media (max-width: 900px) {
+  .cs-grid { grid-template-columns: 1fr; }
+  .cs-requirements { position: static; max-height: none; }
+}
+@media (max-width: 640px) {
+  .cs-line { min-width: 0; flex-basis: 100%; }
+  .cs-lines { margin-left: 2px; padding-left: 8px; }
+  .cs-toolbar > * { flex: 1 1 140px; }
+}

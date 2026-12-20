@@ -215,6 +215,24 @@ pub fn parse(value: &Value, baseline: JdProfile, model: &str) -> Result<JdProfil
 /// Analyze with Ollama, falling back to the rules baseline on bad output.
 pub async fn analyze(cfg: &OllamaConfig, job: &Job, extra_skills: &[String]) -> Result<JdProfile, OllamaError> {
     let baseline = from_rules(job, extra_skills);
+    // Hybrid: the rules result is used as is when it resolved every
+    // dimension (no second model call for a clear posting).
+    let decision = crate::ai::policy::decide(
+        crate::ai::policy::mode(),
+        false,
+        crate::ai::policy::jd_uncertainty(&crate::ai::policy::JdFacts {
+            description: &job.description,
+            required: baseline.required_skills.len(),
+            preferred: baseline.preferred_skills.len(),
+            responsibilities: baseline.responsibilities.len(),
+            seniority_known: baseline.seniority != "not_specified",
+            min_years: baseline.min_years,
+            ambiguities: 0,
+        }),
+    );
+    if !decision.calls() {
+        return Ok(baseline);
+    }
     let user = format!(
         "<job>\nTitle: {}\nCompany: {}\nLocation: {}\nEmployment type: {}\n\nDescription:\n{}\n</job>\n\nReturn the analysis as JSON.",
         job.title,

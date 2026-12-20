@@ -163,3 +163,9 @@
 
 @media(max-width:850px){.resume-studio{padding:0 25px}.rs-compare-cols{grid-template-columns:1fr}.rs-jd-preview dl,.rs-jd dl{grid-template-columns:1fr}}
 @media(max-width:600px){.resume-studio{padding:0 16px}.rs-page{padding:24px 18px}.rs-version-bar{flex-direction:column;align-items:flex-start}}
+/* Career selection workspace and Resume Readiness (Phase 2) */
+.rs-selection{background:#fff;border:1px solid #dcdafc;border-radius:12px;padding:18px;margin-bottom:18px;box-shadow:0 4px 18px #7775ed12}
+.rs-secondary.active{border-color:var(--brand);color:var(--brand)}
+.rs-readiness{background:#fff;border:1px solid #e3e6ee;border-radius:12px;padding:16px 18px;margin-bottom:14px}
+.rs-readiness ul{margin:10px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:13px}
+@media(max-width:640px){.rs-selection{padding:12px}}

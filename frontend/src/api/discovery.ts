@@ -53,6 +53,10 @@ export interface JobQuery {
   postedWithinDays?: PostedWithin
   limit?: number
   offset?: number
+  /** india | global | all (all = every job, including unknown locations). */
+  scope?: 'india' | 'global' | 'all'
+  region?: string
+  includeDuplicates?: boolean
 }
 
 /** `GET /jobs` with ranking and freshness options (all jobs by default). */
@@ -65,6 +69,9 @@ export function searchJobs(q: JobQuery = {}) {
   if (q.status) params.set('status', q.status)
   if (q.searchProfileId) params.set('search_profile_id', q.searchProfileId)
   if (q.postedWithinDays) params.set('posted_within_days', String(q.postedWithinDays))
+  if (q.scope && q.scope !== 'all') params.set('scope', q.scope)
+  if (q.region) params.set('region', q.region)
+  if (q.includeDuplicates) params.set('include_duplicates', 'true')
   return request<Job[]>(`/jobs?${params.toString()}`)
 }
 

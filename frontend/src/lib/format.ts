@@ -76,7 +76,8 @@ export function locationMatches(filter: string, job: Job): boolean {
   if (!filter) return true
   const loc = (job.location ?? '').toLowerCase()
   if (filter === 'Remote') return job.work_arrangement === 'remote' || loc.includes('remote')
-  if (filter === 'India') return !loc || word(loc, 'india') || Object.values(CITY_ALIASES).flat().some((a) => word(loc, a))
+  // A missing location is never treated as India (it may be anywhere).
+  if (filter === 'India') return word(loc, 'india') || Object.values(CITY_ALIASES).flat().some((a) => word(loc, a))
   const aliases = CITY_ALIASES[filter]
   return aliases ? aliases.some((a) => word(loc, a)) : loc.includes(filter.toLowerCase())
 }

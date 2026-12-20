@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { getAccountAi, TARGET_LABEL, TASK_LABEL, updateAccountAi, type AccountAi, type ProviderId, type TargetId } from '../api/aiGateway'
+import HelpLink from '../help/HelpLink'
 
 const usd = (n: number) => `$${n.toFixed(2)}`
 
@@ -36,7 +37,7 @@ export default function AiPrivacyCard() {
   const available = data.providers.filter((p) => p.available)
   return (
     <section className="review-card">
-      <h3>AI and privacy</h3>
+      <h3>AI and privacy <HelpLink article="privacy-security" /></h3>
       <p className="small">
         By default your data is processed only by this backend's own AI (Ollama). <strong>Online AI providers receive your data only if you allow it here.</strong>
       </p>

@@ -1,4 +1,5 @@
 import { API_BASE as API, authFetch } from './config'
+import type { CompositionSettings, Readiness, Requirement } from './composition'
 
 export type ClaimStatus = 'verified' | 'rewritten' | 'needs_confirmation' | 'user_confirmed' | 'unsupported'
 export type Decision = 'pending' | 'accepted' | 'rejected'
@@ -28,6 +29,8 @@ export interface ResumeContent {
   header: { name: string; email?: string | null; phone?: string | null; location?: string | null; links: string[] }
   headline: Claim; summary: Claim[]; skills: SkillGroup[]; experience: ExperienceEntry[]; projects: ProjectEntry[]
   education: EducationEntry[]; certifications: CertificationEntry[]
+  /** Output order of sections (empty = standard order); set from the job's career selection. */
+  section_order?: string[]
 }
 export interface JdProfile {
   target_role: string; seniority: string; role_family: string; summary: string
@@ -56,6 +59,12 @@ export interface ResumeVersion {
   questions: InfoRequest[]; warnings: string[]; model?: string | null; status: VersionStatus
   progress?: string | null; error?: string | null; approval_blockers: string[]
   approved_at?: string | null; created_at: string; updated_at: string
+  /** The job-specific career selection this version was composed from. */
+  selection_id?: string | null; selection_revision?: number | null; blueprint_id?: string | null
+  selection?: { revision: number; settings: CompositionSettings; requirements: Requirement[]; notes: string[] } | null
+  /** The job's selection was saved again after this version was generated. */
+  selection_changed?: boolean
+  readiness?: Readiness | null
 }
 export interface VersionSummary {
   id: string; job_id?: string | null; job_title: string; job_company: string; version_number: number

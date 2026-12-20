@@ -236,7 +236,8 @@ pub fn online_enabled() -> bool {
 /// At least one online provider could serve a request now (used to decide
 /// whether AI features are available without Ollama).
 pub fn online_configured() -> bool {
-    online_enabled()
+    crate::config::deployment::ai_execution_enabled()
+        && online_enabled()
         && snapshot()
             .read()
             .map(|s| s.providers.values().any(|p| p.enabled && p.has_key() && p.default_model.is_some()))
@@ -608,6 +609,11 @@ pub async fn execute(cfg: &OllamaConfig, body: Value) -> Result<(u16, Value), Ol
 }
 
 async fn execute_once(cfg: &OllamaConfig, body: Value) -> Result<(u16, Value), OllamaError> {
+    // Defence in depth: callers normally stop earlier (`ollama::config()`
+    // is None), but no target is ever contacted with the hard switch off.
+    if !crate::config::deployment::ai_execution_enabled() {
+        return Err(OllamaError::Unavailable(crate::config::deployment::AI_DISABLED_MESSAGE.into()));
+    }
     let ctx = context();
     let task = task_for(&ctx);
     let route = route(task);

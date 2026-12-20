@@ -8,7 +8,11 @@ import {
 import { getProfile, createProfile, updateProfile } from '../api/client'
 import type { UserProfile, ProfileInput, ProfileRequest } from '../types/profile'
 import CareerData from '../components/CareerData'
+import CareerLibrary from '../components/CareerLibrary'
+import ResumeBlueprints from '../components/ResumeBlueprints'
 import ResumeImport from '../components/ResumeImport'
+import HelpLink from '../help/HelpLink'
+import SemanticSearch from '../components/SemanticSearch'
 
 /** Career Profile page: personal details + career records (experience,
  *  projects, skills, education, certifications, evidence). Logic moved
@@ -149,7 +153,7 @@ export default function CareerProfile() {
               <h1>My Profile</h1>
               <p className="subtitle">
                 Manage your personal information and professional
-                identity in one place.
+                identity in one place. <HelpLink article="master-profile">How the profile is used</HelpLink>
               </p>
             </div>
 
@@ -395,6 +399,9 @@ export default function CareerProfile() {
                   </button>
                 </div>
               </form>
+              {profile && <SemanticSearch types={['contribution', 'project']} placeholder="Find evidence, e.g. projects where I improved backend performance" />}
+              {profile && <CareerLibrary key={`library-${importVersion}`} />}
+              {profile && <ResumeBlueprints key={`blueprints-${importVersion}`} />}
               {profile && <CareerData key={importVersion} />}
             </>
           )}

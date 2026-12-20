@@ -19,6 +19,8 @@ pub struct ReadinessResponse {
     pub database: &'static str,
     /// direct | workers
     pub ai_execution: &'static str,
+    /// AI_EXECUTION_ENABLED (environment / deployment profile).
+    pub ai_execution_enabled: bool,
     /// AI can run now. Informational: the app is ready without AI.
     pub ai_available: bool,
     pub workers_online: i64,
@@ -52,6 +54,7 @@ pub async fn ready(State(state): State<AppState>) -> Result<Json<ReadinessRespon
         status: "ready",
         database: "connected",
         ai_execution: if crate::ai::workers_mode() { "workers" } else { "direct" },
+        ai_execution_enabled: crate::config::deployment::ai_execution_enabled(),
         ai_available: crate::ai::ai_available().await,
         workers_online,
         leader: crate::infrastructure::leader::is_leader(),

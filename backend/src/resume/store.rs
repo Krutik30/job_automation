@@ -22,6 +22,7 @@ use super::{
     story::CareerStory,
     validate::{self, Scope, Validator},
 };
+use crate::composition::{self, Composition, readiness::{self, Readiness}};
 use crate::jobs::{Job, ollama, text::truncate};
 
 /// Input limits for client-edited resume content.
@@ -92,11 +93,16 @@ struct VersionRow {
     approved_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    selection_id: Option<Uuid>,
+    selection_revision: Option<i32>,
+    blueprint_id: Option<Uuid>,
+    selection_snapshot: Option<Value>,
 }
 
 const VERSION_COLUMNS: &str = "id, job_id, job_title, job_company, version_number, parent_version_id, \
      source_import_id, profile_hash, jd_analysis, story, content, coverage, questions, warnings, model, \
-     status, progress, error, approved_at, created_at, updated_at";
+     status, progress, error, approved_at, created_at, updated_at, selection_id, selection_revision, \
+     blueprint_id, selection_snapshot";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ResumeVersion {
@@ -127,6 +133,17 @@ pub struct ResumeVersion {
     pub approved_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Job-specific career selection this version was composed from.
+    pub selection_id: Option<Uuid>,
+    pub selection_revision: Option<i32>,
+    pub blueprint_id: Option<Uuid>,
+    /// The resolved selection as used at generation (immutable).
+    pub selection: Option<Composition>,
+    /// The job's selection was saved again after this version was generated.
+    pub selection_changed: bool,
+    /// How well this version communicates the selected evidence (separate
+    /// from Job Fit; not a hiring probability).
+    pub readiness: Option<Readiness>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -144,9 +161,14 @@ pub struct VersionSummary {
     pub updated_at: DateTime<Utc>,
 }
 
-fn to_version(row: VersionRow, current_hash: Option<&str>) -> ResumeVersion {
+fn to_version(row: VersionRow, current_hash: Option<&str>, current_selection: Option<i32>) -> ResumeVersion {
     let content: Option<ResumeContent> = row.content.and_then(|v| serde_json::from_value(v).ok());
     let approval_blockers = content.as_ref().map(validate::approval_blockers).unwrap_or_default();
+    let selection: Option<Composition> = row.selection_snapshot.and_then(|v| serde_json::from_value(v).ok());
+    let readiness = match (&content, &selection) {
+        (Some(c), Some(s)) => Some(readiness::compute(c, &s.requirements, &s.settings)),
+        _ => None,
+    };
     ResumeVersion {
         id: row.id,
         job_id: row.job_id,
@@ -171,6 +193,12 @@ fn to_version(row: VersionRow, current_hash: Option<&str>) -> ResumeVersion {
         approved_at: row.approved_at,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        selection_id: row.selection_id,
+        selection_revision: row.selection_revision,
+        blueprint_id: row.blueprint_id,
+        selection_changed: matches!((row.selection_revision, current_selection), (Some(a), Some(b)) if b > a),
+        selection,
+        readiness,
     }
 }
 
@@ -187,7 +215,15 @@ async fn row(pool: &PgPool, user: Uuid, id: Uuid) -> Result<VersionRow, StoreErr
 pub async fn get(pool: &PgPool, user: Uuid, id: Uuid) -> Result<ResumeVersion, StoreError> {
     let r = row(pool, user, id).await?;
     let current = if r.status == "generating" { None } else { Some(profile::load(pool, user).await?.content_hash()) };
-    Ok(to_version(r, current.as_deref()))
+    let selection_revision = match r.selection_id {
+        Some(sid) => sqlx::query_scalar::<_, i32>("SELECT revision FROM job_resume_selections WHERE id = $1 AND user_id = $2")
+            .bind(sid)
+            .bind(user)
+            .fetch_optional(pool)
+            .await?,
+        None => None,
+    };
+    Ok(to_version(r, current.as_deref(), selection_revision))
 }
 
 pub async fn list(pool: &PgPool, user: Uuid, job_id: Option<Uuid>) -> Result<Vec<VersionSummary>, StoreError> {
@@ -311,8 +347,59 @@ async fn mark_failed(pool: &PgPool, id: Uuid, message: &str) {
     }
 }
 
+/// Resolve the job's career selection (creating the recommended one when
+/// there is none), store it on the version as an immutable snapshot and
+/// return the generation plan.
+async fn prepare_plan(pool: &PgPool, cfg: Option<&ollama::OllamaConfig>, user: Uuid, id: Uuid, job: &Job, master: &MasterProfile) -> Result<composition::Plan, String> {
+    let call = crate::ai::CallContext { purpose: "resume", priority: 5, job_id: Some(job.id), user_id: Some(user) };
+    let (composition, mut notes) = crate::ai::with_context(call, composition::selection::resolve(pool, cfg, user, job.id))
+        .await
+        .map_err(|e| format!("Could not prepare the career selection for this job: {}", library_message(&e)))?;
+    if composition.experiences.is_empty() && composition.projects.is_empty() {
+        return Err("The career selection for this job includes no employment and no project. Include at least one under Career selection, then generate again.".into());
+    }
+    let live = composition::selection::load_live(pool, user).await.map_err(|e| library_message(&e))?;
+    let mut plan = composition.plan(master, &live);
+    notes.append(&mut plan.notes);
+    plan.notes = notes;
+    sqlx::query(
+        "UPDATE resume_versions SET selection_id = $2, selection_revision = $3, blueprint_id = $4, selection_snapshot = $5,
+                progress = 'Selection resolved', updated_at = NOW()
+         WHERE id = $1 AND status = 'generating'",
+    )
+    .bind(id)
+    .bind(plan.composition.selection_id)
+    .bind(plan.composition.revision)
+    .bind(plan.composition.blueprint_id)
+    .bind(json!(plan.composition))
+    .execute(pool)
+    .await
+    .map_err(|e| format!("Could not save the selection snapshot: {e}"))?;
+    Ok(plan)
+}
+
+fn library_message(e: &crate::library::LibraryError) -> String {
+    use crate::library::LibraryError as E;
+    match e {
+        E::NotFound(m) => m.to_string(),
+        E::Invalid(m) | E::Conflict(m) => m.clone(),
+        E::Ai(e) => e.message().to_string(),
+        E::Db(e) => {
+            tracing::error!(error = %e, "Career selection database error");
+            "A database error occurred.".into()
+        }
+    }
+}
+
 async fn run_generation(pool: PgPool, user: Uuid, id: Uuid, job: Job, master: MasterProfile) {
     let cfg = ollama::config();
+    let plan = match prepare_plan(&pool, cfg.as_ref(), user, id, &job, &master).await {
+        Ok(plan) => plan,
+        Err(message) => {
+            mark_failed(&pool, id, &message).await;
+            return;
+        }
+    };
     let progress_pool = pool.clone();
     // Run the pipeline in its own task so a panic marks the version failed
     // instead of leaving it `generating` until the next restart.
@@ -332,7 +419,7 @@ async fn run_generation(pool: PgPool, user: Uuid, id: Uuid, job: Job, master: Ma
         };
         // Tenant context for AI tasks: prompts contain only this user's data.
         let call = crate::ai::CallContext { purpose: "resume", priority: 5, job_id: Some(job.id), user_id: Some(user) };
-        crate::ai::with_context(call, generate::generate(cfg.as_ref(), &job, &master, &progress)).await
+        crate::ai::with_context(call, generate::generate_composed(cfg.as_ref(), &job, &master, Some(&plan), &progress)).await
     });
     let generated = match task.await {
         Ok(generated) => generated,
@@ -554,6 +641,15 @@ pub fn merge_content(validator: &Validator, old: &ResumeContent, mut new: Resume
         }
     }
     new.skills = skills;
+    // Section order: the client may reorder or drop sections, but only to a
+    // valid order (known sections, no duplicates, experience or projects).
+    let order_ok = {
+        let settings = composition::Settings { section_order: new.section_order.clone(), ..Default::default() };
+        !new.section_order.is_empty() && settings.validate().is_ok()
+    };
+    if !order_ok {
+        new.section_order = old.section_order.clone();
+    }
     new
 }
 
@@ -694,6 +790,12 @@ pub async fn approve(pool: &PgPool, user: Uuid, id: Uuid) -> Result<ResumeVersio
         ));
     }
     tx.commit().await?;
+    // Resume Store: keep the approved files exactly as approved. The content
+    // is now read-only, so a failure here only delays saving (the next
+    // download saves them).
+    if let Err(error) = super::library::snapshot(pool, user, id).await {
+        tracing::warn!(?error, %id, "Approved resume files could not be saved yet");
+    }
     get(pool, user, id).await
 }
 
@@ -712,9 +814,11 @@ pub async fn duplicate(pool: &PgPool, user: Uuid, id: Uuid) -> Result<ResumeVers
     let new_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO resume_versions (job_id, job_title, job_company, version_number, parent_version_id,
                 source_import_id, profile_id, profile_snapshot, profile_hash, jd_analysis, story, content,
-                coverage, questions, warnings, model, status, user_id)
+                coverage, questions, warnings, model, status, user_id, selection_id, selection_revision, blueprint_id,
+                selection_snapshot)
          SELECT job_id, job_title, job_company, $2, id, source_import_id, profile_id, profile_snapshot,
-                profile_hash, jd_analysis, story, content, coverage, questions, warnings, model, 'draft', user_id
+                profile_hash, jd_analysis, story, content, coverage, questions, warnings, model, 'draft', user_id,
+                selection_id, selection_revision, blueprint_id, selection_snapshot
          FROM resume_versions WHERE id = $1 AND user_id = $3
          RETURNING id",
     )
@@ -754,10 +858,26 @@ pub async fn regenerate_section(
             return Err(StoreError::Invalid("record_id must be an experience or project in this resume.".into()));
         }
     }
+    // A version composed from a career selection keeps using that selection
+    // (its snapshot), with the current wording of the selected records.
+    let snapshot: Option<Composition> = r.selection_snapshot.clone().and_then(|v| serde_json::from_value(v).ok());
+    let plan = match snapshot {
+        Some(c) => {
+            let live = composition::selection::load_live(pool, user).await.map_err(|e| StoreError::Invalid(library_message(&e)))?;
+            Some(c.plan(&master, &live))
+        }
+        None => None,
+    };
     let call = crate::ai::CallContext { purpose: "resume", priority: 5, job_id: r.job_id, user_id: Some(user) };
-    let warnings = crate::ai::with_context(call, generate::regenerate(cfg.as_ref(), &master, &jd, &story, &mut content, section, record_id))
-        .await
-        .map_err(|e| StoreError::Ollama(e.message().to_string()))?;
+    let mut warnings = crate::ai::with_context(
+        call,
+        generate::regenerate_composed(cfg.as_ref(), &master, plan.as_ref(), &jd, &story, &mut content, section, record_id),
+    )
+    .await
+    .map_err(|e| StoreError::Ollama(e.message().to_string()))?;
+    if let Some(p) = &plan {
+        warnings.extend(p.notes.iter().cloned());
+    }
     let coverage = validate::coverage(&jd, &content, &master);
     save(pool, id, &content, &coverage, &warnings).await?;
     get(pool, user, id).await

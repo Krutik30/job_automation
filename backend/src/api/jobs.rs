@@ -62,6 +62,14 @@ pub struct ListJobsQuery {
     /// 1 | 3 | 7 | 14 | 30: posted within N days (jobs whose source gives
     /// no posting date use their discovery date instead; flagged in the UI).
     pub posted_within_days: Option<i32>,
+    /// india | global | all (default): regional scope of the list. Jobs with
+    /// an unknown or not-yet-classified region appear under `all` only.
+    pub scope: Option<String>,
+    /// One region (india, remote_india, hybrid_india, global_remote,
+    /// country, unknown).
+    pub region: Option<String>,
+    /// Include jobs you confirmed as duplicates (hidden by default).
+    pub include_duplicates: Option<bool>,
 }
 
 /// Fixed ORDER BY clauses (only these constants are interpolated).
@@ -259,6 +267,16 @@ pub async fn list_jobs(
     let limit = params.limit.unwrap_or(50).clamp(1, 500);
     let offset = params.offset.unwrap_or(0).max(0);
     let search = params.search.as_deref().unwrap_or("").trim();
+    let scope_raw = params.scope.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("all");
+    if !jobs::scope::valid(scope_raw) {
+        return Err(AppError::bad_request("scope must be india, global or all"));
+    }
+    let scope_sql = jobs::scope::region_sql(scope_raw);
+    let region = params.region.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    if region.is_some_and(|r| !jobs::region::REGION_IDS.contains(&r)) {
+        return Err(AppError::bad_request("Unknown region"));
+    }
+    let duplicates_sql = if params.include_duplicates.unwrap_or(false) { "TRUE" } else { "j.duplicate_of IS NULL" };
     let sql = format!(
         "SELECT x.* FROM (
             SELECT j.id, j.company, j.title, j.location, j.work_arrangement,
@@ -295,9 +313,15 @@ pub async fn list_jobs(
                 (SELECT array_agg(p.name ORDER BY p.name) FROM job_search_profile_matches m
                  JOIN job_search_profiles p ON p.id = m.profile_id WHERE m.job_id = j.id) AS profile_names,
                 CASE a.fit_label WHEN 'strong_fit' THEN 1 WHEN 'good_fit' THEN 2 WHEN 'stretch' THEN 3
-                                 WHEN 'weak_fit' THEN 4 ELSE 5 END AS match_tier
+                                 WHEN 'weak_fit' THEN 4 ELSE 5 END AS match_tier,
+                j.region, j.country_code::text AS country_code, j.eligibility, j.duplicate_of,
+                (SELECT COUNT(*) FROM job_duplicate_candidates c
+                 WHERE c.status = 'pending' AND c.user_id = j.user_id
+                   AND (c.job_id = j.id OR c.candidate_job_id = j.id)) AS possible_duplicates
             FROM jobs j LEFT JOIN job_analyses a ON a.job_id = j.id
             WHERE j.user_id = $7 AND ($1::text IS NULL OR j.status = $1)
+              AND {scope_sql} AND {duplicates_sql}
+              AND ($8::text IS NULL OR COALESCE(j.region, 'unknown') = $8)
               AND ($2 = '' OR j.company ILIKE '%' || $2 || '%'
                    OR j.title ILIKE '%' || $2 || '%' OR COALESCE(j.location,'') ILIKE '%' || $2 || '%')
               AND ($5::uuid IS NULL OR EXISTS (
@@ -319,6 +343,7 @@ pub async fn list_jobs(
         .bind(params.search_profile_id)
         .bind(params.posted_within_days)
         .bind(user.id)
+        .bind(region)
         .fetch_all(&state.db)
         .await
         .map_err(db_error)?;

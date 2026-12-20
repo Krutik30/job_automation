@@ -74,6 +74,8 @@ pub async fn json(response: Response<Body>) -> Value {
 pub async fn remove(pool: &sqlx::PgPool, user: Uuid) {
     for sql in [
         "DELETE FROM applications WHERE user_id = $1",
+        // Test cleanup only: the Resume Store keeps artifacts (RESTRICT).
+        "DELETE FROM resume_artifacts WHERE user_id = $1",
         "DELETE FROM resume_versions WHERE user_id = $1",
         "DELETE FROM resume_imports WHERE user_id = $1",
         "UPDATE job_search_profiles SET last_run_id = NULL WHERE user_id = $1",

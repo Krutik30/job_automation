@@ -2,14 +2,17 @@ pub mod ai;
 pub mod api;
 pub mod applications;
 pub mod auth;
+pub mod composition;
 pub mod config;
 pub mod errors;
 pub mod infrastructure;
 pub mod jobs;
+pub mod library;
 pub mod profile;
 pub mod resume;
 pub mod state;
 pub mod storage;
+pub mod vectors;
 
 use axum::{Router, routing::get};
 use state::AppState;
@@ -105,6 +108,62 @@ pub fn create_router(state: AppState) -> Router {
             axum::routing::put(api::career::update_certification)
                 .delete(api::career::delete_certification),
         )
+        // Career Library (Phase 1): contributions, tracks, tags, evidence
+        // links and presentation variants over the existing profile records.
+        .route("/api/v1/library", get(api::library::get_library))
+        .route("/api/v1/library/contributions", axum::routing::post(api::library::create_contribution))
+        .route(
+            "/api/v1/library/contributions/{id}",
+            axum::routing::put(api::library::update_contribution).delete(api::library::delete_contribution),
+        )
+        .route("/api/v1/library/contributions/{id}/variants", axum::routing::post(api::library::create_variant))
+        .route("/api/v1/library/contributions/{id}/variants/draft", axum::routing::post(api::library::draft_variant))
+        .route(
+            "/api/v1/library/variants/{id}",
+            axum::routing::put(api::library::update_variant).delete(api::library::delete_variant),
+        )
+        .route("/api/v1/library/variants/{id}/approve", axum::routing::post(api::library::approve_variant))
+        .route("/api/v1/library/variants/{id}/reject", axum::routing::post(api::library::reject_variant))
+        .route("/api/v1/library/tracks", axum::routing::post(api::library::create_track))
+        .route(
+            "/api/v1/library/tracks/{id}",
+            axum::routing::put(api::library::update_track).delete(api::library::delete_track),
+        )
+        .route(
+            "/api/v1/library/tracks/{id}/items/{asset_type}/{asset_id}",
+            axum::routing::put(api::library::set_track_item).delete(api::library::remove_track_item),
+        )
+        .route("/api/v1/library/tags", axum::routing::post(api::library::create_tag))
+        .route(
+            "/api/v1/library/tags/{id}",
+            axum::routing::put(api::library::update_tag).delete(api::library::delete_tag),
+        )
+        .route(
+            "/api/v1/library/tags/{id}/links/{asset_type}/{asset_id}",
+            axum::routing::put(api::library::link_tag).delete(api::library::unlink_tag),
+        )
+        .route(
+            "/api/v1/library/evidence/{id}/links/{asset_type}/{asset_id}",
+            axum::routing::put(api::library::link_evidence).delete(api::library::unlink_evidence),
+        )
+        // Resume Blueprints and job-specific career selections (Phase 2).
+        .route(
+            "/api/v1/blueprints",
+            get(api::composition::list_blueprints).post(api::composition::create_blueprint),
+        )
+        .route(
+            "/api/v1/blueprints/{id}",
+            get(api::composition::get_blueprint)
+                .put(api::composition::update_blueprint)
+                .delete(api::composition::delete_blueprint),
+        )
+        .route("/api/v1/blueprints/{id}/duplicate", axum::routing::post(api::composition::duplicate_blueprint))
+        .route(
+            "/api/v1/jobs/{id}/selection",
+            get(api::composition::get_selection).put(api::composition::save_selection),
+        )
+        .route("/api/v1/jobs/{id}/selection/analyze", axum::routing::post(api::composition::analyze_selection))
+        .route("/api/v1/jobs/{id}/selection/restore", axum::routing::post(api::composition::restore_selection))
         .route(
             "/api/v1/evidence",
             get(api::career::list_evidence).post(api::career::create_evidence),
@@ -183,6 +242,14 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/discovery/cycles", get(api::discovery::cycles))
         .route("/api/v1/discovery/run", axum::routing::post(api::discovery::run_now))
         .route("/api/v1/discovery/retry", axum::routing::post(api::discovery::retry_failed))
+        // India / Global, possible duplicates, Discovery Intelligence.
+        .route("/api/v1/discovery/scopes", get(api::discovery_intel::scopes))
+        .route("/api/v1/discovery/scopes/{scope}", axum::routing::put(api::discovery_intel::save_scope))
+        .route("/api/v1/discovery/intelligence", get(api::discovery_intel::intelligence))
+        .route("/api/v1/discovery/intelligence/admin", get(api::discovery_intel::intelligence_admin))
+        .route("/api/v1/discovery/providers/searxng/health", axum::routing::post(api::discovery_intel::searxng_health))
+        .route("/api/v1/jobs/duplicates", get(api::discovery_intel::list_duplicates))
+        .route("/api/v1/jobs/duplicates/{id}", axum::routing::post(api::discovery_intel::decide_duplicate))
         // Job-to-application pipeline (Milestone 4).
         .route("/api/v1/applications", get(api::applications::list).post(api::applications::prepare))
         .route("/api/v1/applications/{id}", get(api::applications::package).put(api::applications::save))
@@ -197,6 +264,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/worker/tasks/{id}/result", axum::routing::post(api::workers::result))
         .route("/api/v1/worker/tasks/{id}/release", axum::routing::post(api::workers::release))
         .route("/api/v1/system", get(api::system::info))
+        .route("/api/v1/system/vectors", get(api::semantic::status))
+        .route("/api/v1/search/semantic", get(api::semantic::search))
+        // Admin-only live diagnostics (System Configuration page).
+        .route("/api/v1/system/diagnostics", get(api::system::diagnostics))
         .route("/api/v1/ai/overview", get(api::workers::overview))
         .route("/api/v1/ai/settings", axum::routing::put(api::workers::update_settings))
         // AI gateway (admin): online providers, task routes, usage.
@@ -246,6 +317,15 @@ pub fn create_router(state: AppState) -> Router {
             "/api/v1/resume/versions/{id}/export",
             get(api::resume::export_version),
         )
+        // Resume Store (docs/architecture/RESUME_STORE.md).
+        .route("/api/v1/resume/library", get(api::resume_library::list))
+        .route("/api/v1/resume/library/{id}", get(api::resume_library::detail))
+        .route("/api/v1/resume/library/{id}/label", axum::routing::put(api::resume_library::set_label))
+        .route("/api/v1/resume/artifacts/{id}", get(api::resume_library::download))
+        .route("/api/v1/resume/versions/{id}/artifacts", axum::routing::post(api::resume_library::create))
+        .route("/api/v1/admin/resume-artifacts/integrity", get(api::resume_library::integrity))
+        .route("/api/v1/admin/resume-artifacts/migrate", axum::routing::post(api::resume_library::migrate))
+        .route("/api/v1/resume/artifacts/{id}/manifest", get(api::resume_library::manifest))
         .route(
             "/api/v1/resume/imports",
             get(api::resume::list_imports)

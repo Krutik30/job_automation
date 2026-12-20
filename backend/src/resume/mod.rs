@@ -20,6 +20,7 @@ pub mod export;
 pub mod generate;
 pub mod import;
 pub mod jd;
+pub mod library;
 pub mod profile;
 pub mod store;
 pub mod story;
@@ -226,9 +227,26 @@ pub struct ResumeContent {
     pub projects: Vec<ProjectEntry>,
     pub education: Vec<EducationEntry>,
     pub certifications: Vec<CertificationEntry>,
+    /// Output order of the sections (summary, skills, experience, projects,
+    /// education, certifications). Empty = the standard order; a section
+    /// left out is not rendered. Set from the job's career selection.
+    #[serde(default)]
+    pub section_order: Vec<String>,
 }
 
 impl ResumeContent {
+    /// Sections in output order.
+    pub fn sections(&self) -> Vec<&str> {
+        const STANDARD: [&str; 6] = ["summary", "skills", "experience", "projects", "education", "certifications"];
+        let custom: Vec<&str> = self
+            .section_order
+            .iter()
+            .map(String::as_str)
+            .filter(|s| STANDARD.contains(s))
+            .collect();
+        if custom.is_empty() { STANDARD.to_vec() } else { custom }
+    }
+
     /// Every claim, mutable (headline, summary, bullets).
     pub fn claims_mut(&mut self) -> Vec<&mut Claim> {
         let mut out: Vec<&mut Claim> = vec![&mut self.headline];

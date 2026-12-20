@@ -1,0 +1,75 @@
+# OPTIONAL container alternative to the systemd setup for the Cloud
+# Lightweight profile: backend + PostgreSQL only. No Ollama service, no
+# model volume, no worker. See docs/deployment/CLOUD_LIGHTWEIGHT.md.
+#
+# The canonical production database is the PostgreSQL this file (or the
+# systemd setup) runs on the Oracle VM — never run both against different
+# databases. Ports are bound to 127.0.0.1; put Caddy in front as usual.
+#
+# .env next to this file (never commit it):
+#   DB_PASSWORD=<strong password>
+#   SETUP_TOKEN=<openssl rand -hex 32>   (first start only)
+#   CORS_ALLOWED_ORIGINS=https://<your-app>.vercel.app
+#   docker compose up -d
+#
+# Compiling Rust needs far more than 2 GB of RAM: build the backend image on
+# another machine (docker build --target backend backend/), push it to your
+# registry and replace `build:` with `image:` — or expect swap-heavy builds.
+
+name: jsos-cloud-light
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: job_search_os
+      POSTGRES_USER: jsos_app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    command:
+      - postgres
+      - -c
+      - max_connections=20
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=512MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+    volumes: [jsos-pg:/var/lib/postgresql/data]
+    # Hard container limit (Docker counts page cache towards it).
+    mem_limit: 640m
+    shm_size: 128m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jsos_app -d job_search_os"]
+      interval: 10s
+      retries: 10
+
+  backend:
+    build: { context: ../../../backend, target: backend }
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      APP_ENV: production
+      APP_HOST: 0.0.0.0
+      APP_PORT: "3000"
+      DEPLOYMENT_NAME: Oracle Cloud
+      DEPLOYMENT_PROFILE: cloud_lightweight
+      AI_EXECUTION_ENABLED: "false"
+      TOKIO_WORKER_THREADS: "2"
+      DATABASE_MAX_CONNECTIONS: "5"
+      DISCOVERY_MAX_CONCURRENT_SOURCES: "3"
+      DATABASE_URL: postgres://jsos_app:${DB_PASSWORD}@postgres:5432/job_search_os
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      SESSION_COOKIE_SAMESITE: lax
+      FILE_STORAGE: database
+      RUST_LOG: info
+    ports: ["127.0.0.1:3000:3000"]
+    mem_limit: 512m
+    stop_grace_period: 30s
+
+volumes:
+  jsos-pg:

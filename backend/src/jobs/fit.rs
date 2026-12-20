@@ -1047,7 +1047,32 @@ pub fn analyze_fit(job: &Job, jd: &JdAnalysis, candidate: &CandidateData, learni
             fit.summary = "Not enough information in the posting or your profile to compute a Job Fit Score.".into();
         }
     }
+    explain(&mut fit, job, jd);
     fit
+}
+
+/// Matching v3 explanations, computed from the finished assessment:
+/// evidence classes, required-skill evidence coverage and the posting's
+/// unresolved dimensions. Separate from the score on purpose.
+fn explain(fit: &mut FitAnalysis, job: &Job, jd: &JdAnalysis) {
+    for s in &mut fit.skills {
+        s.evidence_class = super::analysis::evidence_class(&s.status, &s.related).to_string();
+    }
+    let required: Vec<_> = fit.skills.iter().filter(|s| s.importance == "required").collect();
+    fit.evidence_coverage = (!required.is_empty())
+        .then(|| required.iter().filter(|s| s.evidence_class == "strong").count() as f32 / required.len() as f32);
+    fit.uncertainty = crate::ai::policy::jd_uncertainty(&crate::ai::policy::JdFacts {
+        description: &job.description,
+        required: jd.required_skills.len(),
+        preferred: jd.preferred_skills.len(),
+        responsibilities: jd.responsibilities.len(),
+        seniority_known: jd.seniority != "not_specified",
+        min_years: jd.experience.min_years,
+        ambiguities: jd.ambiguities.len(),
+    })
+    .into_iter()
+    .map(|d| format!("{}: {}", d.key, d.reason))
+    .collect();
 }
 
 /// Saved experience/projects most related to the role.
@@ -1206,6 +1231,28 @@ mod tests {
     }
 
     const JD: &str = "About us\nWe are a fintech company building payments infrastructure.\n\nWhat you'll do:\n- Design payment APIs and services\n- Operate services on Kubernetes\n\nRequirements:\n- 5+ years of professional experience\n- Strong experience with Rust and PostgreSQL\n- Experience with Docker and Kubernetes\n- Experience with Kafka\n\nNice to have:\n- Go";
+
+    #[test]
+    fn evidence_classes_coverage_and_learning_never_strong() {
+        let fit = analyzed(&["Kubernetes".to_string()]);
+        assert!(!fit.skills.is_empty());
+        for s in &fit.skills {
+            assert!(["strong", "partial", "transferable", "learning", "missing", "unverified"].contains(&s.evidence_class.as_str()), "{}", s.skill);
+            if s.status == "learning" {
+                assert_eq!(s.evidence_class, "learning");
+                assert_eq!(s.credit, 0.0, "learning is never credited");
+            }
+            if s.evidence_class == "strong" {
+                assert!(!s.evidence.is_empty(), "strong evidence is traceable to a record");
+            }
+            if s.evidence_class == "transferable" {
+                assert_eq!(s.credit, 0.0, "transferable never counts as a match");
+            }
+        }
+        if let Some(c) = fit.evidence_coverage {
+            assert!((0.0..=1.0).contains(&c));
+        }
+    }
 
     fn analyzed(learning: &[String]) -> FitAnalysis {
         let j = job("Senior Backend Engineer", JD);

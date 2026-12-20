@@ -209,6 +209,33 @@ documentation pass (no Rust toolchain was available).
   `resume_import_records`, career tables.
 - **Status:** Implemented (December 2026 refinement); not yet runtime-verified.
 
+## 9a. Career Library (Phase 1)
+
+- **Workflow:** Career Profile → Career Library: expand employment/projects
+  into contributions, manage Career Tracks and tags, link evidence, write or
+  AI-draft presentation variants and approve them.
+- **Design:** [CAREER_LIBRARY.md](../architecture/CAREER_LIBRARY.md).
+- **Status:** Implemented; not yet runtime-verified. Stabilised in Phase 2
+  (rewording keeps a contribution; ownership checked in the database).
+
+## 9b. Career Intelligence & Dynamic Resume Composition (Phase 2)
+
+- **Resume Blueprints** (Career Profile): reusable defaults — track, section
+  order, length and limits, preferred/excluded records and tags, preferred
+  wording angle, AI rewording on/off; create, edit, duplicate, archive,
+  default.
+- **Career selection** (Resume Studio → *1. Career selection*): job
+  requirements with strong / weak / missing support, recommended employment
+  lines, projects, skills, education and certifications with reasons;
+  include/exclude, reorder, choose approved wordings, sections and limits;
+  re-analyse (user choices kept), restore recommendations. One saved
+  selection per job.
+- **Composition**: *2. Generate tailored resume* uses only the saved
+  selection; versions keep an immutable snapshot of it and show Resume
+  Readiness (separate from Job Fit).
+- **Design:** [CAREER_INTELLIGENCE.md](../architecture/CAREER_INTELLIGENCE.md).
+- **Status:** Implemented; not yet compiled, migrated or runtime-verified.
+
 ## 10. AI status
 
 - `GET /ai/status` — configured model, reachability, available models. Shown

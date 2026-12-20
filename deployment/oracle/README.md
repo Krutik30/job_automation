@@ -11,6 +11,7 @@ where each file is installed and in which order.
 | `postgres/` | Loopback-only and SCRAM config, `pg_hba` lines, role and database creation |
 | `env/` | Templates for `/etc/job-search-os/backend.env` and `worker.env` (no real values) |
 | `ollama/` | systemd drop-in that keeps Ollama on 127.0.0.1 |
+| `cloud-lightweight/` | 2 GB VM without Ollama or AI: env template, PostgreSQL override, systemd memory limits, optional compose ([guide](../../docs/deployment/CLOUD_LIGHTWEIGHT.md)) |
 | `scripts/` | `install.sh`, `deploy.sh` (pre-deploy backup, automatic binary rollback), `rollback.sh`, `backup.sh`, `restore.sh`, `healthcheck.sh` |
 
 The Windows PC worker helper is in [`../windows-worker/`](../windows-worker/).

@@ -1,0 +1,25 @@
+.di-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0 12px; font-size: 13px; }
+.di-filters label { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+.di-filters input, .di-filters select { min-height: 34px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 8px; font: inherit; }
+.di .review-card { margin-bottom: 12px; }
+.di-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.di-bar { position: relative; min-width: 120px; height: 18px; background: var(--surface-2); border-radius: 4px; }
+.di-bar-fill { position: absolute; inset: 0 auto 0 0; background: var(--brand); opacity: .35; border-radius: 4px; }
+.di-bar-value { position: relative; padding-left: 6px; font-size: 12px; line-height: 18px; }
+.scope-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.scope-list { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
+.scope-tabs { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin: 6px 0 10px; }
+.scope-tabs button { border: 0; background: var(--surface); padding: 6px 14px; font: inherit; font-size: 14px; cursor: pointer; color: var(--text-2); }
+.scope-tabs button[aria-pressed="true"] { background: var(--brand); color: #fff; }
+.dup-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.dup-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dup-job p { margin: 4px 0; }
+.region-tag.region-india, .region-tag.region-remote_india, .region-tag.region-hybrid_india { background: var(--ok-bg); color: var(--ok); }
+@media (max-width: 860px) {
+  .di-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .scope-grid, .dup-pair { grid-template-columns: 1fr; }
+}
+.semantic-search { margin: 8px 0 12px; }
+.semantic-search input { flex: 1 1 260px; min-height: 36px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 10px; font: inherit; }
+.semantic-results ul { list-style: none; padding: 0; margin: 6px 0 0; display: grid; gap: 8px; }
+.cs-semantic { margin: 4px 0 0; padding: 6px 8px; border-left: 3px solid var(--brand); background: var(--brand-2); font-size: 12px; }

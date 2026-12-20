@@ -11,6 +11,174 @@ here has been tagged or released; `backend/Cargo.toml` is at `0.1.0` and
 `frontend/package.json` at `0.0.0`.
 
 
+
+## Unreleased — Architecture consolidation, AI independence, vectors (2026-12-19)
+
+Written and statically reviewed only; not compiled, tested, migrated or
+deployed. Migration `202612240003` (additive; no extension required).
+
+### Fixed
+- India runs dropped worldwide-remote jobs that are open to India; India
+  eligibility is now stored separately (`jobs.india_eligible`), unknown kept
+  as unknown. Region rules v2 re-classify older jobs in the background.
+- A submitted application's resume version and files could be changed by a
+  later update; now blocked by a trigger.
+- Missing artifact bytes were detected by matching an error message; now a
+  distinct error.
+- Object storage had no retries or upload verification; now three attempts
+  with backoff and a read-back checksum before the row is written.
+
+### Added
+- `INTELLIGENCE_MODE` (rules_only · hybrid default · ai_enhanced) with
+  uncertainty-gated AI for job analysis and the resume JD profile; the
+  career-story AI call runs only in ai_enhanced.
+- Matching v3: per-skill evidence class (strong, partial, transferable,
+  learning, missing, unverified), evidence coverage and posting uncertainty,
+  kept separate from the score.
+- Optional vector intelligence: local Ollama embeddings, `REAL[]` storage
+  (pgvector optional), incremental indexing, semantic search with word
+  fallback, "possibly related" evidence in career selection, same-employer
+  semantic duplicate suggestions; System configuration status.
+- Requisition-id duplicate rule; run metrics v2 (sources selected / zero
+  results, unique employers, retained, low confidence).
+- Resume artifact manifest endpoint; verified, resumable storage migration;
+  cover-letter history.
+- Docs: AI_USAGE_INVENTORY, INTELLIGENCE_EXECUTION, VECTOR_INTELLIGENCE,
+  ADR 0010; migration numbering rule; two Help articles.
+
+## Unreleased — Resume Store, India / Global discovery, Discovery Intelligence (2026-12-19)
+
+Written and statically reviewed only; not compiled, tested, migrated or
+deployed. Migrations `202612240001`, `202612240002` (additive).
+
+### Added
+- **Resume Store**: every export is saved once (`resume_artifacts`, checksum,
+  renderer/template versions, provenance) and served byte for byte; HTML
+  rendering; approval and submission snapshot PDF/DOCX/HTML; the exact
+  submitted version is recorded; **Resume Library** page (search, filters,
+  preview, downloads, history, compare, new version from an old one);
+  admin integrity check. Private **object storage** backend
+  (`FILE_STORAGE=object`, S3-compatible, OCI).
+- **India / Global / All** discovery scopes per search profile, per-scope
+  source preferences, rule-based **regions** with eligibility (remote never
+  assumed to include India; unknown never India), scope tabs and region
+  filter in Discover; background classification of existing jobs.
+- **Possible duplicates** (level 4): suggested, never merged; confirm
+  (reversible, provenance kept) or dismiss. Provenance on source links
+  (canonical URL, content hash, extraction method, parser version, last
+  fetched, listing status).
+- Versioned **title synonyms** for relevance (never for dedup).
+- **Discovery Intelligence** (Operations): run, source and region metrics
+  from stored records; provider usage and registry for admins.
+- Brave cost controls: `BRAVE_SEARCH_ENABLED`, monthly and per-run caps,
+  optional price for an estimate; SearXNG first with fallback and an
+  on-demand health check.
+- Docs: RESUME_STORE, INDIA_AND_GLOBAL, DISCOVERY_ENGINE (incl. Playwright
+  decision), DEDUPLICATION, RANKING, DISCOVERY_INTELLIGENCE; ADR 0009; four
+  Help articles.
+
+### Changed
+- **Brave Search is off unless `BRAVE_SEARCH_ENABLED=true`** (a key alone no
+  longer enables it); SearXNG is tried before Brave.
+- `GET /resume/versions/{id}/export` returns the saved file instead of a new
+  rendering.
+- The Discover "India" location filter no longer matches jobs without a
+  location.
+
+## Unreleased — Help Centre and lightweight cloud configuration (2026-12-19)
+
+Written and statically reviewed only; not compiled, tested or deployed. No
+database migration.
+
+### Added
+- **Help Centre**: 20 searchable task articles with availability labels
+  (available / optional / planned / needs external setup), walkthroughs,
+  troubleshooting (symptom → cause → solution), FAQs, related articles,
+  glossary, interactive workflow diagram and the full user guide; mobile
+  layout; contextual Help links on the main screens
+  ([HELP_CENTRE](frontend/HELP_CENTRE.md)).
+- **System configuration** page: backend connection, AI execution,
+  deployment profile, administrator diagnostics (measured vs configured) and
+  where each setting lives.
+- `DEPLOYMENT_PROFILE`, `AI_EXECUTION_ENABLED` (environment-only hard AI
+  switch), `DATABASE_MAX_CONNECTIONS`, `DISCOVERY_MAX_CONCURRENT_SOURCES`;
+  `TOKIO_WORKER_THREADS` documented.
+- `GET /api/v1/system/diagnostics` (admin); `/system` and `/ready` report
+  the AI switch and profile.
+- Cloud Lightweight kit (`deployment/oracle/cloud-lightweight`) and guide
+  ([CLOUD_LIGHTWEIGHT](deployment/CLOUD_LIGHTWEIGHT.md)); ADR 0008.
+- Tests (not run): `deployment_config_test.rs`, `system_diagnostics_test.rs`,
+  unit tests in `config/deployment.rs` and `api/system.rs`,
+  `frontend/src/help/help.test.ts` (`npm test`).
+
+### Changed
+- The PostgreSQL pool closes idle connections after five minutes.
+- The backend chip and Operations link to System configuration.
+
+## Unreleased — Career Intelligence final review (2026-12-12)
+
+Written and statically reviewed only; not compiled, tested or migrated.
+
+### Fixed
+- Deleting a contribution or employment used by a job selection's approved
+  wording no longer fails (migration `202612230001`).
+- Only evidence linked to selected items is sent to the AI during
+  generation; years of experience stay those of the whole history.
+- Tag-only matches are evidence gaps, not weak support; learning skills get
+  no support and cannot be included in a resume; approved wordings no longer
+  count as evidence; stricter short-term and phrase matching.
+- A re-analysis can no longer overwrite a concurrent save (409).
+- Coverage, Readiness and length follow the exported sections.
+- Re-importing a resume no longer re-adds reworded lines; archived lines
+  are restored as the same contribution.
+- Selection snapshots are immutable in the database.
+
+## Unreleased — Career Intelligence & Dynamic Resume Composition (2026-12-12)
+
+Written and statically reviewed only; not compiled, tested or migrated.
+
+### Added
+- Resume Blueprints (`/api/v1/blueprints`) and a Resume Blueprints section on
+  Career Profile.
+- JD-to-Career matching engine with requirement support levels (strong /
+  partial / missing), explainable relevance points and default selection.
+- Job-specific career selections (`/api/v1/jobs/{id}/selection`, analyse,
+  save, restore) and the Career selection workspace in Resume Studio.
+- Resume Readiness for versions composed from a selection.
+- Migration `202612220001_career_intelligence.sql` (+ manual rollback);
+  tests `composition_test.rs` and unit tests in `composition/`.
+
+### Changed
+- Resume generation composes from the job's saved selection (recommended
+  selection created when missing); versions store an immutable selection
+  snapshot; export and preview follow the selected section order.
+- Imported project outcomes become project contributions.
+
+### Fixed (Career Library Phase 1)
+- Rewording a line in the employment form keeps its contribution and
+  associations instead of archiving it and creating a new one.
+- Concurrent Career Library edits can no longer leave `achievements` stale.
+- Approved variants return to draft on every change of the original text.
+- Ownership of tag, track, evidence, blueprint and selection references is
+  enforced in the database; restore/rewording cannot duplicate active lines.
+
+## Unreleased — Career Library Phase 1 (2026-12-12)
+
+Written and statically reviewed only; not compiled, tested or migrated.
+
+### Added
+- Career contributions under employment and projects (backfilled from
+  achievements), Career Tracks with primary/secondary membership and a
+  default track, categorised duplicate-free tags, evidence links, and
+  presentation variants with deterministic checks and explicit approval.
+- `/api/v1/library` endpoints; Career Library section on Career Profile.
+- Migration `202612210001_career_library.sql` (+ manual rollback).
+
+### Changed
+- Career `PUT` routes update only the fields sent.
+- Resume import replace appends list lines instead of overwriting them;
+  imported lines are traced as `source = import` contributions.
+
 ## Unreleased — Engineering refinement, resume onboarding, compute nodes (2026-12-12)
 
 Written and statically reviewed only; not compiled, tested or migrated.

@@ -65,6 +65,51 @@ shows only "configured" or "not set".
 per-user accounts with HttpOnly session cookies. The backend ignores it;
 delete it from old `.env` files and from Vercel.
 
+### Intelligence mode and embeddings
+
+See [INTELLIGENCE_EXECUTION](../ai/INTELLIGENCE_EXECUTION.md) and [VECTOR_INTELLIGENCE](../ai/VECTOR_INTELLIGENCE.md).
+
+| Variable | Required | Default | Format | Purpose | UI | Restart |
+|---|---|---|---|---|---|---|
+| `INTELLIGENCE_MODE` | No | `hybrid` | `rules_only` \| `hybrid` \| `ai_enhanced` | Language-model use policy. `AI_EXECUTION_ENABLED=false` always means rules_only. | ✓ | — |
+| `EMBEDDING_EXECUTION` | No | `disabled` | `disabled` \| `local` \| `hybrid` \| `online` | Embedding generation, independent of conversational AI. online is not implemented (acts as local). | read-only | ✓ |
+| `EMBEDDING_PROVIDER` | No | `ollama` | `ollama` | Only provider implemented. | read-only | ✓ |
+| `EMBEDDING_MODEL` | With embeddings | unset | model name | Installed by the operator; never downloaded by the app. | read-only | ✓ |
+| `EMBEDDING_DIMENSIONS` | With embeddings | unset | 8–8192 | Must match the model; other lengths are rejected. | read-only | ✓ |
+| `EMBEDDING_VERSION` | No | `1` | integer | Bump to re-index with the same model. | read-only | ✓ |
+| `EMBEDDING_OLLAMA_URL` | No | `OLLAMA_BASE_URL` | URL | Embedding endpoint (loopback / private only). | read-only | ✓ |
+| `EMBEDDING_BATCH_SIZE` | No | `16` | 0–256 | Records embedded per minute; 0 disables background indexing. | read-only | ✓ |
+| `VECTOR_STORAGE` | No | `postgres` | `postgres` \| `pgvector` \| `disabled` | Exact search on `REAL[]`; pgvector only if the extension is installed. | read-only | ✓ |
+| `SEMANTIC_SEARCH_ENABLED` | No | `true` | boolean | Use vectors for search and suggestions when available. | ✓ | — |
+| `SEMANTIC_EVIDENCE_MIN_SIMILARITY` / `SEMANTIC_DUPLICATE_MIN_SIMILARITY` / `SEMANTIC_SEARCH_MIN_SIMILARITY` | No | `0.55` / `0.92` / `0.30` | 0–1 | Separate thresholds per use. | ✓ | — |
+
+### Resume Store artifact storage
+
+`FILE_STORAGE` = `database` (default) | `filesystem` | `object` applies to
+uploaded resumes and saved resume artifacts ([RESUME_STORE](../architecture/RESUME_STORE.md)).
+
+| Variable | Required | Default | Format | Purpose | UI | Restart |
+|---|---|---|---|---|---|---|
+| `OBJECT_STORAGE_ENDPOINT` | With `object` | unset | `https://<ns>.compat.objectstorage.<region>.oraclecloud.com` | S3-compatible API origin (no path). | read-only | ✓ |
+| `OBJECT_STORAGE_BUCKET` | With `object` | unset | bucket name | **Private** bucket; never public, no pre-authenticated requests. | read-only | ✓ |
+| `OBJECT_STORAGE_REGION` | With `object` | unset | e.g. `ap-mumbai-1` | Signing region. | read-only | ✓ |
+| `OBJECT_STORAGE_ACCESS_KEY_ID` | With `object` | unset | secret | Customer secret key id of a user limited to the bucket. | read-only (masked) | ✓ |
+| `OBJECT_STORAGE_SECRET_ACCESS_KEY` | With `object` | unset | secret | Never shown or logged. | read-only (masked) | ✓ |
+
+### Deployment profile and resource limits
+
+See [CLOUD_LIGHTWEIGHT](CLOUD_LIGHTWEIGHT.md) and
+[CONFIGURATION_ARCHITECTURE](../architecture/CONFIGURATION_ARCHITECTURE.md).
+A profile only supplies defaults; an explicit variable always wins.
+
+| Variable | Required | Default | Format | Purpose | UI | Restart |
+|---|---|---|---|---|---|---|
+| `DEPLOYMENT_PROFILE` | No | unset (previous behaviour) | `local_development` \| `cloud_lightweight` \| `cloud_external_ai` \| `portable_compute` | Labels the deployment and supplies the defaults below. Unknown values are ignored with a warning. | read-only | ✓ |
+| `AI_EXECUTION_ENABLED` | No | `true`; `false` with `cloud_lightweight` | boolean | **Hard AI switch.** `false` = no Ollama call, no worker task, no online provider request, no Ollama probe, whatever `AI_ENABLED`, routes or consents say. Environment only. | read-only | ✓ |
+| `DATABASE_MAX_CONNECTIONS` | No | `10`; `5` with the cloud profiles | 1–100 | PostgreSQL pool size of this backend. Idle connections close after 5 minutes. | read-only | ✓ |
+| `DISCOVERY_MAX_CONCURRENT_SOURCES` | No | `0`; `3` with the cloud profiles | 0–64 | Job feeds fetched at once in one search (`0` = all enabled sources). | read-only | ✓ |
+| `TOKIO_WORKER_THREADS` | No | CPU cores | integer | Read by the Tokio runtime at startup; `2` is enough on a 2 GB VM. | read-only | ✓ |
+
 ### AI: execution and routing
 
 `AI_EXECUTION` and `AI_ROUTING_POLICY` are separate settings:
@@ -126,7 +171,11 @@ preferred model are changed in Operations and stored in `ai_settings`.
 | `WEB_PAGES_PER_RUN`, `ATS_BOARDS_PER_RUN`, `CAREER_SITES_PER_RUN`, `CAREER_PAGES_PER_SITE` | No | `40`, `12`, `5`, `10` | see UI | Crawl and sync budgets per run. | ✓ | — |
 | `BRAVE_SEARCH_API_KEY` | For web search | unset | secret | Brave Search API key. | — | ✓ |
 | `SEARXNG_URL` | No | unset | URL of your own instance | Self-hosted SearXNG (`format=json`). | — | ✓ |
-| `SEARXNG_DAILY_QUERY_LIMIT` | No | `500` | integer | Daily cap for SearXNG. | — | ✓ |
+| `SEARXNG_DAILY_QUERY_LIMIT` | No | `500` | integer | Daily cap for SearXNG (tried first). | ✓ | — |
+| `BRAVE_SEARCH_ENABLED` | No | `false` | boolean | Brave is used only when this is on **and** a key is set (a key alone no longer enables it). Fallback after SearXNG. | ✓ | — |
+| `BRAVE_MONTHLY_QUERY_LIMIT` | No | `300` | 0–1000000 | Calendar-month cap for Brave (all users). | ✓ | — |
+| `BRAVE_MAX_REQUESTS_PER_RUN` | No | `5` | 0–50 | Brave requests per discovery run. | ✓ | — |
+| `BRAVE_PRICE_PER_1000_USD` | No | unset | decimal | Your plan's price; only used to show an estimate next to recorded usage. | ✓ | — |
 | `AUTO_PREPARE_ON_INTEREST` | No | `true` | boolean | **Instance default.** Each user can override it in Account (`user_settings`). | ✓ | — |
 
 ### AI worker (`worker.env`, not the backend)

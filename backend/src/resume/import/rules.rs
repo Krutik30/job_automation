@@ -18,10 +18,25 @@ static GITHUB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:https?://)
 const MONTH: &str = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?";
 static RANGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\(?((?:{MONTH}\s+)?(?:\d{{1,2}}/)?(?:19|20)\d{{2}})\s*(?:-|–|—|to|until)\s*((?:{MONTH}\s+)?(?:\d{{1,2}}/)?(?:19|20)\d{{2}}|present|current|now|till date|to date|date)\)?"
+        r"(?i)\(?((?:{MONTH}\s+)?(?:\d{{1,2}}/)?(?:19|20)\d{{2}})\s*(?:-|–|—|to|until)\s*((?:{MONTH}\s+)?(?:\d{{1,2}}/)?(?:19|20)\d{{2}}|present|current|now|ongoing|today|till date|to date|date)\)?"
     ))
     .expect("valid regex")
 });
+
+/// "Mar'20" / "Mar’ 20" → "Mar 2020" (two-digit years ≤ 50 are 20xx).
+static SHORT_YEAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*['’]\s*(\d{2})\b").expect("valid regex")
+});
+
+fn expand_short_years(text: &str) -> String {
+    SHORT_YEAR
+        .replace_all(text, |c: &regex::Captures| {
+            let yy: u32 = c[2].parse().unwrap_or(0);
+            let century = if yy <= 50 { 2000 } else { 1900 };
+            format!("{} {}", &c[1], century + yy)
+        })
+        .into_owned()
+}
 
 fn with_scheme(url: &str) -> String {
     if url.to_lowercase().starts_with("http") { url.to_string() } else { format!("https://{url}") }
@@ -119,6 +134,8 @@ fn looks_like_name(line: &str) -> bool {
 
 /// Rules-only extraction producing the same shape as the AI output.
 pub fn basic_extract(text: &str) -> Value {
+    let expanded = expand_short_years(text);
+    let text = expanded.as_str();
     let mut sections: Vec<(&'static str, Vec<String>)> = vec![("header", Vec::new())];
     for line in text.lines() {
         if let Some(h) = heading(line) {
@@ -179,7 +196,7 @@ pub fn basic_extract(text: &str) -> Value {
                 continue;
             };
             let end = caps.get(2).map_or("", |m| m.as_str()).to_lowercase();
-            let current = ["present", "current", "now", "till date", "to date", "date"].contains(&end.trim());
+            let current = ["present", "current", "now", "ongoing", "today", "till date", "to date", "date"].contains(&end.trim());
             experiences.push(json!({
                 "job_title": title, "company_name": company,
                 "start": caps.get(1).map_or("", |m| m.as_str()),

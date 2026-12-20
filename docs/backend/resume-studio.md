@@ -49,8 +49,19 @@ flowchart TD
 ```
 
 UI: Job Inbox → open a job → **Open in Resume Studio**, or pick the job in the
-Resume Studio dropdown. Then **Analyze job description** (preview, nothing
-stored) and **Generate tailored resume**.
+Resume Studio dropdown. Then **1. Career selection** (analyse the job, review
+and save which parts of the career to use) and **2. Generate tailored
+resume**.
+
+**Phase 2 — composition from a job-specific selection.** Generation no longer
+uses every record: it composes from the job's saved career selection (created
+with the recommendations when missing) through a filtered profile containing
+only the selected records and lines, in the selected order, with the chosen
+approved wordings. The selection is stored on the version as an immutable
+snapshot (`selection_snapshot`, `selection_revision`). Details:
+[CAREER_INTELLIGENCE.md](../architecture/CAREER_INTELLIGENCE.md). The
+`POST /resume/jd-analysis` preview endpoint remains for API compatibility; the
+UI shows the analysis inside the career selection instead.
 
 ## 3. JD analysis (`jd.rs`)
 
@@ -74,6 +85,17 @@ unknown record ids are dropped. Without Ollama, a rules story ranks records by
 keyword overlap and positions with the most recent real title.
 
 ## 5. Generation (`generate.rs`)
+
+With a selection (`generate_composed`, the API path since Phase 2), the steps
+below run on the **composed** profile: only selected employment lines,
+projects, skills, education and certifications; the stored JD analysis is
+reused; at most one AI bullet per selected line and uncited selected lines
+are kept with their saved wording; records using approved variants are not
+reworded; `ai_tailoring = false` skips AI rewording; the summary is skipped
+when the selection leaves it out; skills follow `max_skills`; the section
+order is stored in `content.section_order` and used by preview and export.
+Questions and coverage still use the whole profile. The numbers below
+(5 experiences, 3 projects, 40 skills) apply to the legacy whole-profile path.
 
 1. Base content from records: header, headline (saved headline or latest
    title), summary (saved summary sentences), skills (career skills + project
@@ -203,7 +225,22 @@ with `confirm_replace`, personal details fill only empty fields unless
 replaced, and every write is recorded in `resume_import_records`. Only
 approved proposals ever reach the profile.
 
-## 12. Coverage (current "ATS" view)
+Career Library (Phase 1): approved employment achievement lines become
+`career_contributions` (`source = import`, `source_import_id`). Replacing an
+existing record is append-only for list fields (`achievements`,
+`technologies`), so existing contributions with their tags, tracks and
+variants are never overwritten. See
+[CAREER_LIBRARY.md](../architecture/CAREER_LIBRARY.md).
+
+## 12. Coverage and Resume Readiness
+
+Versions composed from a selection also return `readiness` (Resume
+Readiness: supported requirements shown, verified statements, results
+communicated, length vs target pages). It is separate from Job Fit and is
+not a hiring probability. See
+[CAREER_INTELLIGENCE.md §4.3](../architecture/CAREER_INTELLIGENCE.md).
+
+### Coverage (keyword view)
 
 Coverage compares JD required/preferred skills and keywords with the
 exportable resume text and the whole profile: score 0–100 (required terms count
@@ -234,8 +271,8 @@ simulation. The multi-dimension **Resume Readiness Score** is planned
 
 - Not yet compiled and run by the developer after the last review — see
   `docs/engineering/development.md` for the local verification steps.
-- No Resume Readiness Score, no export history, no link to applications yet
-  (planned, Milestone 3).
+- Resume Readiness exists only for versions composed from a selection; no
+  export history yet.
 - PDF uses standard fonts: non-Latin characters are replaced.
 - Generation quality and duration depend on the local model; large profiles
   are truncated in prompts (`OLLAMA_NUM_CTX`).

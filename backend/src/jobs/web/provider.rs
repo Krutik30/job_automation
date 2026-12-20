@@ -2,9 +2,14 @@
 //! generation.
 //!
 //! Provider evaluation (December 2026; details in docs/discovery/SOURCE_COVERAGE.md):
-//! - **Brave Search API**: implemented. Official API with its own index.
-//!   Needs `BRAVE_SEARCH_API_KEY`. Billing is per request ($5 of monthly
-//!   credit, then paid), so use is capped per day (`BRAVE_DAILY_QUERY_LIMIT`).
+//! - **Brave Search API**: implemented, **off by default**. Used only when
+//!   `BRAVE_SEARCH_ENABLED=true` and `BRAVE_SEARCH_API_KEY` is set. Billing
+//!   is per request (any free monthly credit is Brave's offer and may
+//!   change), so every request is reserved against three caps first: per
+//!   day (`BRAVE_DAILY_QUERY_LIMIT`), per calendar month
+//!   (`BRAVE_MONTHLY_QUERY_LIMIT`) and per discovery run
+//!   (`BRAVE_MAX_REQUESTS_PER_RUN`). SearXNG is always tried first; Brave
+//!   is the fallback. The app never buys credit or changes a Brave plan.
 //!   Only result URLs are used, to fetch the employer's own page; the
 //!   search results themselves are not stored.
 //! - **SearXNG (self-hosted)**: implemented, off unless `SEARXNG_URL` is set.
@@ -41,15 +46,32 @@ pub enum SearchError {
 }
 
 /// Providers usable now (credentials/configuration present).
+/// Order matters: the free self-hosted provider first, the metered one as
+/// fallback.
 pub fn configured() -> Vec<&'static str> {
     let mut out = Vec::new();
-    if settings::get("BRAVE_SEARCH_API_KEY").is_some() {
-        out.push(BRAVE);
-    }
     if searxng_url().is_some() {
         out.push(SEARXNG);
     }
+    if brave_enabled() {
+        out.push(BRAVE);
+    }
     out
+}
+
+/// Brave is used only when explicitly enabled AND a key is configured.
+pub fn brave_enabled() -> bool {
+    settings::get_bool("BRAVE_SEARCH_ENABLED", false) && settings::get("BRAVE_SEARCH_API_KEY").is_some()
+}
+
+/// Calendar-month request cap for Brave (all users). 0 = no Brave requests.
+pub fn brave_monthly_limit() -> i64 {
+    int_setting("BRAVE_MONTHLY_QUERY_LIMIT", 300, 0, 1_000_000)
+}
+
+/// Brave requests one discovery run may make.
+pub fn brave_per_run_limit() -> u32 {
+    int_setting("BRAVE_MAX_REQUESTS_PER_RUN", 5, 0, 50) as u32
 }
 
 fn searxng_url() -> Option<String> {
@@ -99,8 +121,34 @@ fn client() -> &'static reqwest::Client {
 /// the official board APIs, which return every posting of the company).
 const ATS_SITES: &[&str] = &["boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "apply.workable.com", "recruitee.com", "jobs.smartrecruiters.com"];
 
-/// Location scope phrases: India-first, remote second.
+/// Location phrases for the run's discovery scope:
+/// - `india` (and runs before scopes): the profile's locations or "India",
+///   then "remote India";
+/// - `global`: the profile's non-Indian locations, else "remote";
+/// - `all`: India phrases first, then "remote".
 fn scopes(prefs: &SearchPreferences) -> Vec<String> {
+    let scope = crate::jobs::scope::of(&prefs.scope);
+    if scope == "global" {
+        let mut out: Vec<String> = prefs
+            .locations
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && !crate::jobs::locations::location_matches("india", l))
+            .take(2)
+            .collect();
+        if out.is_empty() {
+            out.push("remote".into());
+        }
+        return out;
+    }
+    let mut out = india_scopes(prefs);
+    if scope == "all" && !prefs.scope.is_empty() && !out.iter().any(|l| l.eq_ignore_ascii_case("remote")) {
+        out.push("remote".into());
+    }
+    out
+}
+
+fn india_scopes(prefs: &SearchPreferences) -> Vec<String> {
     let mut out: Vec<String> = prefs
         .locations
         .iter()
@@ -169,8 +217,31 @@ fn freshness(prefs: &SearchPreferences) -> (&'static str, &'static str) {
 // Execution with quota accounting
 // ---------------------------------------------------------------------------
 
+/// Requests recorded for `provider` this calendar month.
+pub async fn month_requests(pool: &PgPool, provider: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(requests), 0)::bigint FROM search_provider_usage
+         WHERE provider = $1 AND day >= date_trunc('month', CURRENT_DATE)::date",
+    )
+    .bind(provider)
+    .fetch_one(pool)
+    .await
+}
+
 /// Take one unit of today's quota (atomic). False when the cap is reached.
+/// Brave is also checked against its monthly cap (the daily reservation
+/// below is the atomic step; the monthly check can overshoot by at most the
+/// number of runs reserving at the same instant, and only one discovery
+/// cycle runs at a time).
 async fn reserve(pool: &PgPool, provider: &str) -> Result<bool, sqlx::Error> {
+    if provider == BRAVE {
+        if !brave_enabled() {
+            return Ok(false);
+        }
+        if month_requests(pool, BRAVE).await? >= brave_monthly_limit() {
+            return Ok(false);
+        }
+    }
     let limit = daily_limit(provider);
     let row = sqlx::query_scalar::<_, i32>(
         "INSERT INTO search_provider_usage (provider, day, requests) VALUES ($1, CURRENT_DATE, 1)
@@ -211,7 +282,13 @@ async fn account(pool: &PgPool, provider: &str, outcome: &Result<Vec<Hit>, Searc
 pub async fn search(pool: &PgPool, provider: &str, query: &str, page: u32, prefs: &SearchPreferences) -> Result<Vec<Hit>, SearchError> {
     match reserve(pool, provider).await {
         Ok(true) => {}
-        Ok(false) => return Err(SearchError::RateLimited(format!("Daily query limit for {provider} reached"))),
+        Ok(false) => {
+            return Err(SearchError::RateLimited(if provider == BRAVE {
+                "Brave Search budget reached (daily or monthly cap) or Brave is disabled".to_string()
+            } else {
+                format!("Daily query limit for {provider} reached")
+            }))
+        }
         Err(e) => return Err(SearchError::Failed(format!("Quota check failed: {e}"))),
     }
     let outcome = match provider {
@@ -298,6 +375,17 @@ async fn searxng(query: &str, page: u32, prefs: &SearchPreferences) -> Result<Ve
     Ok(hits_from(body.get("results"), "url"))
 }
 
+/// SearXNG health: one search for a fixed, harmless query (counted
+/// against SearXNG's own daily cap like any other request). Used by the
+/// Discovery Intelligence page on demand, never on a timer.
+pub async fn searxng_health(pool: &PgPool) -> Result<usize, String> {
+    let prefs = SearchPreferences::default();
+    match search(pool, SEARXNG, "software engineer jobs", 0, &prefs).await {
+        Ok(hits) => Ok(hits.len()),
+        Err(SearchError::RateLimited(e)) | Err(SearchError::Failed(e)) => Err(e),
+    }
+}
+
 #[derive(Debug, Serialize, FromRow)]
 pub struct Usage {
     pub provider: String,
@@ -327,6 +415,27 @@ pub fn limit_for(provider: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_scope_does_not_phrase_india() {
+        let prefs = SearchPreferences { keywords: vec!["Rust Developer".into()], scope: "global".into(), ..Default::default() };
+        let q = queries(&prefs, &[]);
+        assert!(!q.iter().any(|x| x.contains("India")), "{q:?}");
+        assert!(q.iter().any(|x| x.contains("remote")));
+        let all = SearchPreferences { keywords: vec!["Rust Developer".into()], scope: "all".into(), ..Default::default() };
+        let q = queries(&all, &[]);
+        assert!(q.iter().any(|x| x.contains("India")) && q.iter().any(|x| x.contains(" remote ")));
+    }
+
+    #[test]
+    fn brave_is_off_unless_enabled_and_searxng_comes_first() {
+        // No configuration in unit tests: Brave never appears.
+        assert!(!configured().contains(&BRAVE) || brave_enabled());
+        if let Some(pos) = configured().iter().position(|p| *p == BRAVE) {
+            assert!(configured()[..pos].iter().all(|p| *p == SEARXNG));
+        }
+        assert!(brave_per_run_limit() <= 50);
+    }
 
     #[test]
     fn queries_are_profile_driven_and_india_first() {

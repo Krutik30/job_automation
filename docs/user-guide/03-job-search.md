@@ -18,7 +18,11 @@ the same Discover list.
    - **Experience** (*Any experience* or *Set manually*), salary (optional);
    - **Exclusions**: companies, keywords or seniority words you never want;
    - **Schedule**: *Daily* or *Weekly*, in addition to automatic discovery.
-3. Click **Create profile**. Use **Duplicate** to start a similar search and
+3. Choose the **Discovery scope**: *India* (default), *Global* or *All
+   jobs*. Discover has matching **India / Global / All jobs** tabs, and each
+   job shows its region (a remote job counts as India only when the posting
+   says so; a job without a location is *Location unknown*).
+4. Click **Create profile**. Use **Duplicate** to start a similar search and
    **Show jobs** to see only that profile's results.
 
 Tip: discovery deliberately shows *all* relevant jobs and ranks them, rather

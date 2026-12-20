@@ -25,6 +25,8 @@ pub const MIN_REPLACEMENT_RATIO: f32 = 0.6;
 pub enum Match {
     SameUrl,
     SameContent,
+    /// Same employer and the same employer requisition id.
+    SameRequisition,
 }
 
 impl Match {
@@ -32,6 +34,7 @@ impl Match {
         match self {
             Match::SameUrl => "same_url",
             Match::SameContent => "same_content",
+            Match::SameRequisition => "same_requisition",
         }
     }
 }
@@ -43,6 +46,21 @@ pub struct Posting<'a> {
     pub url_normalized: Option<&'a str>,
     pub location: Option<&'a str>,
     pub description: &'a str,
+    /// Employer requisition / job-req id when the source provides one.
+    pub requisition: Option<&'a str>,
+}
+
+fn company_of(fingerprint: &str) -> &str {
+    fingerprint.split('|').next().unwrap_or("")
+}
+
+/// Both postings carry a requisition id: Some(true) same, Some(false)
+/// different (different requisitions are different vacancies), None unknown.
+pub fn same_requisition(a: &Posting<'_>, b: &Posting<'_>) -> Option<bool> {
+    match (a.requisition.map(str::trim).filter(|r| !r.is_empty()), b.requisition.map(str::trim).filter(|r| !r.is_empty())) {
+        (Some(x), Some(y)) => Some(x.eq_ignore_ascii_case(y)),
+        _ => None,
+    }
 }
 
 fn bigrams(text: &str) -> HashSet<String> {
@@ -93,6 +111,14 @@ pub fn classify(incoming: &Posting<'_>, existing: &Posting<'_>) -> Option<Match>
             return Some(Match::SameUrl);
         }
     }
+    let company = company_of(incoming.fingerprint);
+    let same_employer = !company.is_empty() && company == company_of(existing.fingerprint);
+    match same_requisition(incoming, existing) {
+        Some(true) if same_employer => return Some(Match::SameRequisition),
+        // Different requisition ids at the same employer: separate vacancies.
+        Some(false) if same_employer => return None,
+        _ => {}
+    }
     let substantial = incoming.description.trim().chars().count() >= MIN_DESCRIPTION_CHARS
         && existing.description.trim().chars().count() >= MIN_DESCRIPTION_CHARS;
     if incoming.fingerprint == existing.fingerprint
@@ -104,6 +130,45 @@ pub fn classify(incoming: &Posting<'_>, existing: &Posting<'_>) -> Option<Match>
         return Some(Match::SameContent);
     }
     None
+}
+
+/// Similarity at or above which a same-company, same-title posting with a
+/// compatible location is offered as a *possible* duplicate.
+pub const PROBABLE_THRESHOLD: f32 = 0.5;
+
+/// Level 4 (probable duplicate): never merged automatically. Returns a
+/// score (0-1) and the reasons when `incoming` may be the same vacancy as
+/// `existing` but `classify` was not certain:
+/// - same company + title fingerprint (strong identity) and compatible
+///   location are required — the same title in another city is a separate
+///   vacancy;
+/// - descriptions similar (≥ `PROBABLE_THRESHOLD`) but below the merge
+///   threshold, or too short to compare.
+///
+/// Substantial, clearly different descriptions return `None`: a company may
+/// have several genuine openings with the same title.
+pub fn probable(incoming: &Posting<'_>, existing: &Posting<'_>) -> Option<(f32, Vec<&'static str>)> {
+    if incoming.fingerprint != existing.fingerprint
+        || incoming.fingerprint.trim_matches('|').is_empty()
+        || !locations_compatible(incoming.location, existing.location)
+        || same_requisition(incoming, existing) == Some(false)
+        || classify(incoming, existing).is_some()
+    {
+        return None;
+    }
+    let mut reasons = vec!["same company and title", "compatible location"];
+    let short = incoming.description.trim().chars().count() < MIN_DESCRIPTION_CHARS
+        || existing.description.trim().chars().count() < MIN_DESCRIPTION_CHARS;
+    let sim = similarity(incoming.description, existing.description);
+    if short {
+        reasons.push("description too short to compare");
+        Some((0.5 + 0.3 * sim, reasons))
+    } else if sim >= PROBABLE_THRESHOLD {
+        reasons.push("similar description");
+        Some((0.5 + 0.5 * sim, reasons))
+    } else {
+        None
+    }
 }
 
 /// Keep the stored description when the incoming one is empty or much
@@ -138,7 +203,7 @@ mod tests {
     }
 
     fn posting<'a>(fp: &'a str, url: Option<&'a str>, loc: Option<&'a str>, desc: &'a str) -> Posting<'a> {
-        Posting { fingerprint: fp, url_normalized: url, location: loc, description: desc }
+        Posting { fingerprint: fp, url_normalized: url, location: loc, description: desc, requisition: None }
     }
 
     #[test]
@@ -169,6 +234,48 @@ mod tests {
         let c = posting("acme|backend engineer", None, Some("Berlin, Germany"), &d);
         assert_eq!(classify(&a, &c), None);
         assert!(locations_compatible(Some("Remote - India"), Some("Remote (Worldwide)")));
+    }
+
+    #[test]
+    fn probable_duplicates_are_suggested_not_merged() {
+        let d1 = long("Build payment services in Rust for merchants across India today");
+        // Same posting, lightly edited: similar but under the merge threshold.
+        let d2 = format!("{} Also on-call duties and hiring. Benefits include insurance and learning budget.", long("Build payment services in Rust for merchants across India"))
+            .replace("today", "now");
+        let a = posting("acme|backend engineer", None, Some("Pune"), &d1);
+        let b = posting("acme|backend engineer", None, Some("Pune"), &d2);
+        if classify(&a, &b).is_none() {
+            let (score, reasons) = probable(&a, &b).expect("similar same-title posting is a candidate");
+            assert!(score >= 0.5 && reasons.contains(&"same company and title"));
+        }
+        // Genuinely different vacancies with the same title: no candidate.
+        let other = long("Lead the mobile team shipping iOS and Android apps");
+        assert!(probable(&a, &posting("acme|backend engineer", None, Some("Pune"), &other)).is_none());
+        // Same title in another city: separate vacancy.
+        assert!(probable(&a, &posting("acme|backend engineer", None, Some("Berlin, Germany"), &d1)).is_none());
+        // Short descriptions: uncertain, offered for review.
+        let s1 = posting("acme|backend engineer", None, None, "Rust role");
+        let s2 = posting("acme|backend engineer", None, None, "Backend role");
+        assert!(probable(&s1, &s2).unwrap().1.contains(&"description too short to compare"));
+        // Certain duplicates are handled by `classify`, not here.
+        assert!(probable(&a, &a).is_none());
+    }
+
+    #[test]
+    fn requisition_ids_decide_when_present() {
+        let d = long("Build payment services in Rust for merchants across India");
+        let mut a = posting("acme|backend engineer", None, Some("Pune"), &d);
+        let mut b = posting("acme|backend engineer", None, Some("Pune"), &d);
+        a.requisition = Some("REQ-1");
+        b.requisition = Some("REQ-2");
+        // Identical text but different requisitions: separate vacancies.
+        assert_eq!(classify(&a, &b), None);
+        assert!(probable(&a, &b).is_none());
+        b.requisition = Some("req-1");
+        assert_eq!(classify(&a, &b), Some(Match::SameRequisition));
+        // Same requisition at another employer proves nothing.
+        let c = Posting { fingerprint: "other|backend engineer", requisition: Some("REQ-1"), ..a };
+        assert_ne!(classify(&a, &c), Some(Match::SameRequisition));
     }
 
     #[test]

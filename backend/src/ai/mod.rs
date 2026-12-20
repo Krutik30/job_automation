@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub mod crypto;
 pub mod gateway;
+pub mod policy;
 pub mod providers;
 
 /// Execution preferences:
@@ -394,6 +395,9 @@ pub async fn dispatch(body: Value) -> Result<(u16, Value), DispatchError> {
 /// Like [`dispatch`], with the worker routing policy forced (the AI gateway's
 /// `local_only` / `oracle_only` task routes use `local_only` / `cloud_only`).
 pub async fn dispatch_with_policy(mut body: Value, policy: Option<&str>) -> Result<(u16, Value), DispatchError> {
+    if !crate::config::deployment::ai_execution_enabled() {
+        return Err(DispatchError::Unavailable(crate::config::deployment::AI_DISABLED_MESSAGE.into()));
+    }
     let pool = POOL.get().ok_or_else(|| DispatchError::Unavailable("AI broker not initialised".into()))?;
     let db = |e: sqlx::Error| DispatchError::Failed(format!("Database error: {e}"));
     let mut eff = effective(pool).await.map_err(db)?;

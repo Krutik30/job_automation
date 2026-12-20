@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 use super::{
@@ -20,6 +21,7 @@ use super::{
     story::{self, CareerStory, jd_brief, relevance},
     validate::{self, ProposedClaim, Scope, Validator},
 };
+use crate::composition::Plan;
 use crate::jobs::{
     Job,
     matching::extract_json,
@@ -277,6 +279,7 @@ pub fn base_content(profile: &MasterProfile, jd: &JdProfile, story: &CareerStory
         projects: project_entries(profile, jd, story),
         education: education_entries(profile),
         certifications: certification_entries(profile),
+        section_order: Vec::new(),
     }
 }
 
@@ -653,7 +656,36 @@ fn experience_targets(story: &CareerStory, content: &ResumeContent) -> Vec<(usiz
 struct Inputs<'a> {
     jd: &'a JdProfile,
     story: &'a CareerStory,
+    /// The profile the resume is built from (the composed profile when a
+    /// job-specific selection is used).
     profile: &'a MasterProfile,
+    /// Job-specific selection, if any.
+    plan: Option<&'a Plan>,
+}
+
+impl Inputs<'_> {
+    /// AI rewording allowed by the selection settings.
+    fn ai_tailoring(&self) -> bool {
+        self.plan.is_none_or(|p| p.composition.settings.ai_tailoring)
+    }
+
+    /// Records whose bullets use approved wordings: never reworded by the AI.
+    fn curated(&self) -> HashSet<Uuid> {
+        self.plan.map(|p| p.variants.iter().map(|v| v.record_id).collect()).unwrap_or_default()
+    }
+}
+
+/// With a selection, every selected line stays in the resume: lines the AI
+/// did not use are kept with their saved wording.
+fn keep_uncited(bullets: &mut Vec<Claim>, lines: &[String], kind: &str, id: Uuid, label: &str) {
+    for l in lines {
+        let cited = bullets.iter().any(|b| {
+            b.included && (b.text.trim() == l.trim() || b.original_text.as_deref().is_some_and(|o| o.contains(l.as_str())))
+        });
+        if !cited {
+            bullets.push(Claim::verified(l, link(kind, id, label.to_string(), Some(l.clone()))));
+        }
+    }
 }
 
 async fn tailor_experiences(
@@ -664,12 +696,19 @@ async fn tailor_experiences(
     warnings: &mut Vec<String>,
     progress: &(dyn Fn(&str) + Send + Sync),
 ) {
-    let Inputs { jd, story, profile } = inputs;
+    let Inputs { jd, story, profile, plan } = inputs;
+    if !inputs.ai_tailoring() {
+        return;
+    }
+    let curated = inputs.curated();
     let validator = Validator::new(profile);
     let targets: Vec<(usize, Uuid)> = match only {
         Some(id) => vec![(0, id)],
         None => experience_targets(story, content),
-    };
+    }
+    .into_iter()
+    .filter(|(_, id)| !curated.contains(id))
+    .collect();
     let total = targets.len();
     for (n, (rank, id)) in targets.into_iter().enumerate() {
         if !ai.available {
@@ -681,12 +720,21 @@ async fn tailor_experiences(
         };
         let label = format!("{} @ {}", record.job_title, record.company_name);
         progress(&format!("Tailoring experience {}/{}: {label}", n + 1, total));
-        let max = if rank < 2 { 5 } else { 3 };
+        let lines = MasterProfile::experience_lines(record);
+        // With a selection, the user chose the lines: one bullet per line at most.
+        let max = match plan {
+            Some(_) => lines.len().max(1),
+            None if rank < 2 => 5,
+            None => 3,
+        };
         match rewrite_experience(ai.cfg, jd, profile, &validator, record, max).await {
             Ok(claims) => {
                 ai.used = true;
                 if let Some(entry) = content.experience.iter_mut().find(|e| e.record_id == id) {
                     apply_bullets(&mut entry.bullets, claims, &label, warnings);
+                    if plan.is_some() {
+                        keep_uncited(&mut entry.bullets, &lines, "experience", id, &label);
+                    }
                 }
             }
             Err(error) => ai.failed(&label, &error, warnings),
@@ -701,15 +749,17 @@ async fn tailor_projects(
     only: Option<Uuid>,
     warnings: &mut Vec<String>,
 ) {
-    if !ai.available {
+    if !ai.available || !inputs.ai_tailoring() {
         return;
     }
-    let Inputs { jd, profile, .. } = inputs;
+    let Inputs { jd, profile, plan, .. } = inputs;
+    let curated = inputs.curated();
     let validator = Validator::new(profile);
     let selected: Vec<&ProjectRecord> = content
         .projects
         .iter()
         .filter(|p| only.map_or(p.included, |id| p.record_id == id))
+        .filter(|p| !curated.contains(&p.record_id))
         .filter_map(|p| profile.project(p.record_id))
         .collect();
     if selected.is_empty() {
@@ -722,6 +772,12 @@ async fn tailor_projects(
                 if let Some(entry) = content.projects.iter_mut().find(|p| p.record_id == id) {
                     let label = format!("project {}", entry.name);
                     apply_bullets(&mut entry.bullets, claims, &label, warnings);
+                    if plan.is_some()
+                        && let Some(record) = profile.project(id)
+                    {
+                        let record_label = format!("Project: {}", record.name);
+                        keep_uncited(&mut entry.bullets, &MasterProfile::project_lines(record), "project", id, &record_label);
+                    }
                 }
             }
         }
@@ -775,21 +831,117 @@ pub fn build_questions(jd: &JdProfile, story: &CareerStory, profile: &MasterProf
 // Entry points
 // ---------------------------------------------------------------------------
 
-/// Generate a tailored resume for `job`. Never fails: AI problems fall back
-/// to verified record text and are reported in `warnings`.
+// ---------------------------------------------------------------------------
+// Job-specific composition
+// ---------------------------------------------------------------------------
+
+/// Apply the selection to deterministic content: selection order, included
+/// projects, skill limits, section order and approved wordings.
+fn adjust_to_plan(content: &mut ResumeContent, plan: &Plan, validator: &Validator, warnings: &mut Vec<String>) {
+    let settings = &plan.composition.settings;
+    content.section_order = settings.section_order.clone();
+    // Projects: exactly the selected ones, in the selected order.
+    let order: Vec<Uuid> = plan.profile.projects.iter().map(|p| p.id).collect();
+    content.projects.sort_by_key(|p| order.iter().position(|id| *id == p.record_id).unwrap_or(usize::MAX));
+    for p in &mut content.projects {
+        p.included = true;
+    }
+    // Skills: the selected skills; technologies of selected projects only
+    // when the job asks for them; at most `max_skills` included.
+    let mut included = 0usize;
+    for item in content.skills.iter_mut().flat_map(|g| g.skills.iter_mut()) {
+        let wanted = item.source_kind == "skill" || item.matches_jd;
+        item.included = wanted && included < settings.max_skills as usize;
+        if item.included {
+            included += 1;
+        }
+    }
+    apply_variants(content, plan, validator, warnings);
+}
+
+/// Replace the original line of each chosen contribution by its approved
+/// wording. The wording is validated against the record like any bullet.
+fn apply_variants(content: &mut ResumeContent, plan: &Plan, validator: &Validator, warnings: &mut Vec<String>) {
+    for v in &plan.variants {
+        let bullets = match content.experience.iter_mut().find(|e| e.record_id == v.record_id) {
+            Some(e) => &mut e.bullets,
+            None => match content.projects.iter_mut().find(|p| p.record_id == v.record_id) {
+                Some(p) => &mut p.bullets,
+                None => continue,
+            },
+        };
+        let sentences = split_sentences(&v.original);
+        let Some(first) = bullets.iter().position(|b| sentences.iter().any(|s| s.trim() == b.text.trim())) else {
+            continue;
+        };
+        let mut claim = validator.claim(
+            validate::ProposedClaim {
+                text: v.text.clone(),
+                evidence_ids: vec![v.record_id.to_string()],
+                flagged_new: false,
+                original_text: Some(v.original.clone()),
+                origin: "variant".into(),
+            },
+            &Scope::Bullet { record_id: v.record_id.to_string(), source_lines: vec![v.original.clone()] },
+        );
+        claim.issues.insert(0, format!("Your approved \"{}\" wording from the Career Library.", v.angle));
+        if !claim.is_exportable() {
+            warnings.push(format!(
+                "The approved \"{}\" wording \"{}\" did not pass the evidence check; review it in the editor.",
+                v.angle,
+                truncate(&v.text, 80)
+            ));
+        }
+        bullets[first] = claim;
+        // Other sentences of the same original line are covered by the wording.
+        let mut i = 0;
+        bullets.retain(|b| {
+            let keep = i == first || !sentences.iter().any(|s| s.trim() == b.text.trim());
+            i += 1;
+            keep
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entry points
+// ---------------------------------------------------------------------------
+
+/// Generate a tailored resume for `job` from the whole profile (no
+/// job-specific selection). Kept for callers without a selection.
 pub async fn generate(
     cfg: Option<&OllamaConfig>,
     job: &Job,
     profile: &MasterProfile,
     progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Generated {
-    let mut warnings: Vec<String> = Vec::new();
-    let skill_names = profile.skill_names();
+    generate_composed(cfg, job, profile, None, progress).await
+}
+
+/// Generate a tailored resume for `job`. With a `plan` (the job-specific
+/// selection), only the selected records and lines are used, in the
+/// selected order, with the chosen approved wordings; `master` (the whole
+/// profile) is used only to tell what the records can support (questions,
+/// coverage). Never fails: AI problems fall back to verified record text
+/// and are reported in `warnings`.
+pub async fn generate_composed(
+    cfg: Option<&OllamaConfig>,
+    job: &Job,
+    master: &MasterProfile,
+    plan: Option<&Plan>,
+    progress: &(dyn Fn(&str) + Send + Sync),
+) -> Generated {
+    let mut warnings: Vec<String> = plan.map(|p| p.notes.clone()).unwrap_or_default();
+    let profile = plan.map(|p| &p.profile).unwrap_or(master);
+    let skill_names = master.skill_names();
     let mut ai = cfg.map(|cfg| AiState { cfg, available: true, used: false });
 
     progress("Analyzing the job description");
-    let jd = match ai.as_mut() {
-        Some(state) => match jd::analyze(state.cfg, job, &skill_names).await {
+    let stored_jd = plan.and_then(|p| p.composition.jd_analysis.clone());
+    let jd = match (stored_jd, ai.as_mut()) {
+        // The selection already analysed this job: reuse it (no second AI call).
+        (Some(jd), _) => jd,
+        (None, Some(state)) => match jd::analyze(state.cfg, job, &skill_names).await {
             Ok(jd) => {
                 state.used = true;
                 jd
@@ -799,11 +951,15 @@ pub async fn generate(
                 jd::from_rules(job, &skill_names)
             }
         },
-        None => jd::from_rules(job, &skill_names),
+        (None, None) => jd::from_rules(job, &skill_names),
     };
 
     progress("Synthesizing your career story");
-    let story = match ai.as_mut().filter(|s| s.available) {
+    // The career story is an interpretation only: the selection already
+    // chose the evidence, so the rules story is used unless the server runs
+    // in ai_enhanced mode (one model call fewer per resume).
+    let enhanced = crate::ai::policy::mode() == crate::ai::policy::Mode::AiEnhanced;
+    let story = match ai.as_mut().filter(|s| s.available && enhanced) {
         Some(state) => match story::synthesize(state.cfg, &jd, profile).await {
             Ok(s) => {
                 state.used = true;
@@ -818,13 +974,20 @@ pub async fn generate(
     };
 
     let mut content = base_content(profile, &jd, &story);
-    let inputs = Inputs { jd: &jd, story: &story, profile };
+    if let Some(plan) = plan {
+        adjust_to_plan(&mut content, plan, &Validator::new(profile), &mut warnings);
+    }
+    let inputs = Inputs { jd: &jd, story: &story, profile, plan };
+    let with_summary = plan.is_none_or(|p| p.composition.settings.has_section("summary"));
     match ai.as_mut() {
         Some(state) => {
+            if !inputs.ai_tailoring() {
+                warnings.push("AI rewording is off for this selection: the selected lines and approved wordings are used as written.".into());
+            }
             tailor_experiences(state, inputs, &mut content, None, &mut warnings, progress).await;
             progress("Tailoring projects");
             tailor_projects(state, inputs, &mut content, None, &mut warnings).await;
-            if state.available {
+            if state.available && with_summary {
                 progress("Writing headline and summary");
                 let validator = Validator::new(profile);
                 match write_summary(state.cfg, &jd, &story, profile, &validator).await {
@@ -843,14 +1006,13 @@ pub async fn generate(
     }
 
     progress("Checking evidence and keyword coverage");
-    let questions = build_questions(&jd, &story, profile);
-    let coverage = validate::coverage(&jd, &content, profile);
+    let questions = build_questions(&jd, &story, master);
+    let coverage = validate::coverage(&jd, &content, master);
     let model = ai.as_ref().filter(|s| s.used).map(|s| s.cfg.model.clone());
     Generated { jd, story, content, coverage, questions, warnings, model }
 }
 
-/// Regenerate one section in place. `record_id` limits experience / project
-/// regeneration to one entry. Returns warnings.
+/// Regenerate one section in place from the whole profile.
 pub async fn regenerate(
     cfg: Option<&OllamaConfig>,
     profile: &MasterProfile,
@@ -860,6 +1022,25 @@ pub async fn regenerate(
     section: Section,
     record_id: Option<Uuid>,
 ) -> Result<Vec<String>, OllamaError> {
+    regenerate_composed(cfg, profile, None, jd, story, content, section, record_id).await
+}
+
+/// Regenerate one section in place. `record_id` limits experience / project
+/// regeneration to one entry. With a `plan`, only the selected records and
+/// lines are used and entries with approved wordings are not reworded.
+/// Returns warnings.
+#[allow(clippy::too_many_arguments)]
+pub async fn regenerate_composed(
+    cfg: Option<&OllamaConfig>,
+    master: &MasterProfile,
+    plan: Option<&Plan>,
+    jd: &JdProfile,
+    story: &CareerStory,
+    content: &mut ResumeContent,
+    section: Section,
+    record_id: Option<Uuid>,
+) -> Result<Vec<String>, OllamaError> {
+    let profile = plan.map(|p| &p.profile).unwrap_or(master);
     let mut warnings = Vec::new();
     let needs_ai = matches!(section, Section::Headline | Section::Summary | Section::Experience | Section::Projects);
     let cfg = match (cfg, needs_ai) {
@@ -871,6 +1052,19 @@ pub async fn regenerate(
             ));
         }
     };
+    let inputs = Inputs { jd, story, profile, plan };
+    if matches!(section, Section::Experience | Section::Projects) {
+        if !inputs.ai_tailoring() {
+            return Err(OllamaError::Unavailable(
+                "AI rewording is turned off for this job's career selection. Turn it on in the selection settings or edit the bullets yourself.".into(),
+            ));
+        }
+        if record_id.is_some_and(|id| inputs.curated().contains(&id)) {
+            return Err(OllamaError::Unavailable(
+                "This entry uses your approved wordings from the Career Library, so it is not reworded. Change the wording in the career selection or edit it here.".into(),
+            ));
+        }
+    }
     let no_progress = |_: &str| {};
     match section {
         Section::Skills => {
@@ -883,6 +1077,8 @@ pub async fn regenerate(
             for item in groups.iter_mut().flat_map(|g| g.skills.iter_mut()) {
                 if let Some((_, inc)) = previous.iter().find(|(k, _)| *k == item.source_id.clone() + &item.name) {
                     item.included = *inc;
+                } else if plan.is_some() {
+                    item.included = item.source_kind == "skill" || item.matches_jd;
                 }
             }
             content.skills = groups;
@@ -902,7 +1098,8 @@ pub async fn regenerate(
         Section::Experience => {
             let cfg = cfg.expect("checked above");
             if record_id.is_none() {
-                // Pick up experiences added to the profile since generation.
+                // Pick up experiences added to the profile (or the
+                // selection) since generation.
                 for e in &profile.experiences {
                     if !content.experience.iter().any(|x| x.record_id == e.id) {
                         content.experience.push(experience_entry(profile, e, jd));
@@ -910,7 +1107,6 @@ pub async fn regenerate(
                 }
             }
             let mut state = AiState { cfg, available: true, used: false };
-            let inputs = Inputs { jd, story, profile };
             tailor_experiences(&mut state, inputs, content, record_id, &mut warnings, &no_progress).await;
             if !state.available {
                 return Err(OllamaError::Unavailable(warnings.join(" ")));
@@ -919,7 +1115,7 @@ pub async fn regenerate(
         Section::Projects => {
             let cfg = cfg.expect("checked above");
             let mut state = AiState { cfg, available: true, used: false };
-            tailor_projects(&mut state, Inputs { jd, story, profile }, content, record_id, &mut warnings).await;
+            tailor_projects(&mut state, inputs, content, record_id, &mut warnings).await;
             if !state.available {
                 return Err(OllamaError::Unavailable(warnings.join(" ")));
             }
@@ -1031,6 +1227,82 @@ mod tests {
         assert_eq!(summary[0].status, ClaimStatus::Verified);
         assert_eq!(summary[1].status, ClaimStatus::Unsupported);
         assert_eq!(summary[0].original_text.as_deref(), Some("orig"));
+    }
+
+    #[tokio::test]
+    async fn composed_generation_uses_only_the_selection() {
+        use crate::composition::{ComposedLine, ComposedRecord, Composition, Live, Settings};
+        let master = sample_profile();
+        let mut live = Live::default();
+        live.contributions.insert(uuid(100), "Reduced p99 latency of the ledger service by 40%".into());
+        live.contributions.insert(uuid(101), "Migrated batch jobs from cron to Kafka consumers".into());
+        live.approved_variants.insert(uuid(200), (uuid(101), "Moved cron batch jobs to Kafka consumers".into(), "Data".into()));
+        let composition = Composition {
+            selection_id: Uuid::nil(),
+            revision: 3,
+            blueprint_id: None,
+            track_id: None,
+            settings: Settings {
+                section_order: vec!["experience".into(), "skills".into()],
+                ..Default::default()
+            },
+            experiences: vec![ComposedRecord {
+                id: uuid(10),
+                include_description: false,
+                lines: vec![ComposedLine {
+                    contribution_id: uuid(101),
+                    text: "Migrated batch jobs from cron to Kafka consumers".into(),
+                    variant_id: Some(uuid(200)),
+                    variant_text: None,
+                    variant_angle: None,
+                }],
+            }],
+            projects: vec![],
+            skills: vec![uuid(30), uuid(32)],
+            education: vec![],
+            certifications: vec![],
+            requirements: vec![],
+            jd_analysis: Some(jd()),
+            resolved_at: chrono::Utc::now(),
+            notes: vec![],
+        };
+        let plan = composition.plan(&master, &live);
+        let now = chrono::Utc::now();
+        let job = Job {
+            id: Uuid::nil(),
+            company: "Acme".into(),
+            title: "Backend Engineer".into(),
+            location: None,
+            work_arrangement: "remote".into(),
+            employment_type: None,
+            salary_text: None,
+            salary_min: None,
+            salary_max: None,
+            salary_currency: None,
+            source: "manual".into(),
+            source_job_id: None,
+            job_url: None,
+            description: "We need Rust, PostgreSQL and Kafka experience. ".repeat(4),
+            status: "new".into(),
+            decision_notes: None,
+            notes: None,
+            posted_at: None,
+            reviewed_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let g = generate_composed(None, &job, &master, Some(&plan), &|_| {}).await;
+        let c = &g.content;
+        assert_eq!(c.experience.len(), 1, "only the selected employment");
+        assert!(c.projects.is_empty() && c.education.is_empty());
+        let bullets: Vec<&str> = c.experience[0].bullets.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(bullets, vec!["Moved cron batch jobs to Kafka consumers"], "approved wording replaces the original; unselected lines absent");
+        assert_eq!(c.experience[0].bullets[0].origin, "variant");
+        assert_eq!(c.section_order, vec!["experience".to_string(), "skills".to_string()]);
+        let skills: Vec<&str> = c.skills.iter().flat_map(|g| g.skills.iter()).filter(|s| s.included).map(|s| s.name.as_str()).collect();
+        assert!(skills.contains(&"Rust") && skills.contains(&"Kafka") && !skills.contains(&"Docker"), "{skills:?}");
+        // The whole profile still tells what is supported (Kubernetes is a gap).
+        assert!(g.questions.iter().any(|q| q.requirement.as_deref() == Some("Kubernetes")));
     }
 
     #[tokio::test]
